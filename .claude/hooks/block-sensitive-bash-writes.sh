@@ -16,7 +16,9 @@
 # blocking; if a legitimate command trips it, split the write out or unset the
 # hook briefly.
 
-cmd=$(jq -r '.tool_input.command // .command // ""' 2>/dev/null)
+input=$(cat)
+cmd=$(jq -r '.tool_input.command // .command // ""' <<<"$input" 2>/dev/null)
+hook_cwd=$(jq -r '.cwd // ""' <<<"$input" 2>/dev/null)
 # Unwrap wrapped invocations (bash -c, env, docker/podman run, ...) so they cannot bypass the matcher; see lib-bash-normalize.sh.
 # normalize_bash_cmd splits on ; & | and newlines, so $segments holds one sub-command per line.
 # The second pass deletes quote characters instead of replacing them with spaces, so a path split by
@@ -43,6 +45,7 @@ sensitive_patterns=(
   "$HOME/.claude.json"
   "$HOME/.config/mcp/config.json"
   "$HOME/Downloads/ai/state/broker"
+  "$HOME/projects/coredump/.env"
 )
 
 # Also match the unexpanded spellings of the home dir that commands use: the literal
@@ -82,5 +85,25 @@ while IFS= read -r seg; do
     fi
   done
 done <<< "$segments"
+
+# Relative .env writes inside the Coredump repo (`echo X > .env.local` with the
+# repo as cwd) never contain the absolute path above, so check them by name.
+if [[ "$hook_cwd" == "$HOME/projects/coredump" || "$hook_cwd" == "$HOME/projects/coredump/"* ]]; then
+  env_re='(^|[[:space:]/])\.env[^[:space:]/]*([[:space:]]|$)'
+  while IFS= read -r seg; do
+    [[ -z "$seg" ]] && continue
+    write=0
+    echo "$seg" | grep -Eq -- '>>?[[:space:]]*(\./)?\.env' && write=1
+    if [[ "$write" == 0 ]] && echo "$seg" | grep -Eq -- "$env_re"; then
+      for re in "$verb_re" "$sed_i_re" "$awk_i_re" "$dd_re"; do
+        echo "$seg" | grep -Eq -- "$re" && write=1
+      done
+    fi
+    if [[ "$write" == 1 ]]; then
+      echo "Blocked: Bash command appears to write a .env file in the Coredump repo. Tokens belong in the Cloudflare dashboard or keychain; Ian edits .env files by hand." >&2
+      exit 2
+    fi
+  done <<< "$segments"
+fi
 
 exit 0

@@ -20,6 +20,11 @@ content=$(jq -r '.tool_input.content // .tool_input.new_string // ""' 2>/dev/nul
 patterns=(
   'BEGIN ((RSA|EC|OPENSSH|DSA|PGP) )?PRIVATE KEY'              # private key block
   'aws_secret_access_key[[:space:]]*[=:][[:space:]]*["'"'"']?[A-Za-z0-9/+]{40}'  # real 40-char AWS secret value
+  # Coredump blog hosting tokens (Cloudflare, GitHub, webmention.io): a full-length
+  # value in an assignment only, so prefixes quoted in IAM docs still pass.
+  '(CLOUDFLARE_API_(TOKEN|KEY)|CF_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|WEBMENTION_IO_TOKEN)[[:space:]]*[=:][[:space:]]*["'"'"']?[A-Za-z0-9_-]{30,}'
+  'gh[pousr]_[A-Za-z0-9]{36,}'      # full-length GitHub classic/OAuth/app token
+  'github_pat_[A-Za-z0-9_]{60,}'    # full-length GitHub fine-grained token
 )
 for p in "${patterns[@]}"; do
   if echo "$content" | grep -Eq "$p"; then

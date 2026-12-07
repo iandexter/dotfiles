@@ -23,8 +23,11 @@
 # SSOT: ~/etc/dotfiles/.claude/hooks/block-risky-ops.sh ; deployed by claude-build.
 
 set -uo pipefail
-cmd=$(jq -r '.tool_input.command // .command // ""' 2>/dev/null)
+input=$(cat)
+cmd=$(jq -r '.tool_input.command // .command // ""' <<<"$input" 2>/dev/null)
+hook_cwd=$(jq -r '.cwd // ""' <<<"$input" 2>/dev/null)
 [[ -z "$cmd" ]] && exit 0
+raw_cmd="$cmd"
 # Unwrap wrapped invocations (bash -c, env, command, docker/podman run, ...) so they can't bypass the matchers; see lib-bash-normalize.sh.
 _nd="$(dirname "${BASH_SOURCE[0]:-$0}")"; norm=""; [[ -f "$_nd/lib-bash-normalize.sh" ]] && { . "$_nd/lib-bash-normalize.sh"; norm="$(normalize_bash_cmd "$cmd")"; cmd="$cmd"$'\n'"$norm"; }
 
@@ -64,6 +67,36 @@ fi
 #     (curl GET to the CF API, dig, wrangler pages domain list) stay allowed.
 if echo "$cmd" | grep -Eq '(curl[^|;&]*(-X|--request)[[:space:]]*(POST|PUT|PATCH|DELETE)[^|;&]*api\.cloudflare\.com|curl[^|;&]*api\.cloudflare\.com[^|;&]*(-X|--request)[[:space:]]*(POST|PUT|PATCH|DELETE)|wrangler[[:space:]]+pages[[:space:]]+domain[[:space:]]+(add|remove|delete)|flarectl[[:space:]]+dns[[:space:]]+(create|update|delete|create-or-update)|terraform[[:space:]]+(apply|destroy)|tofu[[:space:]]+(apply|destroy))'; then
   [[ "${ALLOW_DNS:-0}" == "1" ]] || block "DNS / domain change (can take the site and its email offline)." "ALLOW_DNS"
+fi
+
+# 4c. Push-to-publish. The Coredump blog deploys on every push (Workers Builds),
+#     so a push from that repo is a publish, not a routine sync. Matches the repo
+#     exactly or below it, never a sibling such as coredump-old. Catches the hook
+#     cwd, `git -C <repo> push`, and `cd <repo> && git push`.
+publish_repo="$HOME/projects/coredump"
+repo_ref_re="(~|\\\$HOME|\\\$\\{HOME\\}|${HOME})/projects/coredump([/[:space:];&|\"']|\$)"
+in_publish_repo() { [[ "$1" == "$publish_repo" || "$1" == "$publish_repo/"* ]]; }
+cd_into_repo=0
+echo "$raw_cmd" | grep -Eq "(^|[[:space:];&|])cd[[:space:]]+[\"']?${repo_ref_re}" && cd_into_repo=1
+while IFS= read -r _seg; do
+  git_subcmd "$_seg" push || continue
+  if in_publish_repo "$hook_cwd" || (( cd_into_repo )) || echo "$_seg" | grep -Eq "$repo_ref_re"; then
+    [[ "${ALLOW_PUBLISH_PUSH:-0}" == "1" ]] || block "git push from the Coredump repo publishes the site." "ALLOW_PUBLISH_PUSH"
+  fi
+done <<< "${norm:-$raw_cmd}"
+
+# 4d. Host / CMS / repo-visibility writes that can publish or delete content.
+#     `wrangler deploy` is section 4 (ALLOW_DEPLOY). `gh api` defaults to POST
+#     when fields are passed, so -f/-F/--field/--raw-field/--input count as writes.
+host_write_re='(gh[[:space:]]+repo[[:space:]]+(create|edit|delete|rename)([[:space:]]|$)'
+host_write_re+='|gh[[:space:]]+api[^|;&]*[[:space:]](-X|--method)[[:space:]]*(POST|PUT|PATCH|DELETE)'
+host_write_re+='|gh[[:space:]]+api[^|;&]*[[:space:]](-f|-F|--field|--raw-field|--input)([[:space:]=]|$)'
+host_write_re+='|wrangler[[:space:]]+(versions[[:space:]]+(upload|deploy)|rollback|delete|secret[[:space:]]+(put|delete|bulk))([[:space:]]|$)'
+host_write_re+='|wrangler[[:space:]]+(r2[[:space:]]+(object|bucket)|kv[[:space:]]+(key|namespace|bulk))[[:space:]]+(put|delete|create)([[:space:]]|$)'
+host_write_re+='|curl[^|;&]*(-X|--request)[[:space:]]*(POST|PUT|PATCH|DELETE)[^|;&]*(googleapis\.com/blogger|webmention\.io)'
+host_write_re+='|curl[^|;&]*(googleapis\.com/blogger|webmention\.io)[^|;&]*(-X|--request)[[:space:]]*(POST|PUT|PATCH|DELETE))'
+if echo "$cmd" | grep -Eq "$host_write_re"; then
+  [[ "${ALLOW_HOST_WRITE:-0}" == "1" ]] || block "host / CMS / repo-visibility write (can publish or delete content)." "ALLOW_HOST_WRITE"
 fi
 
 # 5. Force push (rewrites remote history). The deny rule Bash(git push --force *)

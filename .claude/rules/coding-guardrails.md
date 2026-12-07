@@ -16,7 +16,7 @@ Rules for writing code, reviewing code (your own and others'), and editing files
 - Avoid bloated abstractions - 100 lines is better than 1000
 - Don't add features/complexity not explicitly requested
 - Clean up dead code you create; don't leave orphaned code
-- Tear down what you start: after each test round, unprompted, stop background dev servers and any browser you launched (e.g. the chrome-devtools-mcp profile, never the user's own browser), delete throwaway test credentials, and verify ports are free
+- Tear down what you start: after each test round, unprompted, stop background dev servers and any browser you launched (e.g. the chrome-devtools-mcp profile, never the user's own browser), delete throwaway test credentials, and verify ports are free. Remove temp dirs with `command rm -r <dir>`: no `-f` (the rm hook blocks recursive+force), and `command` skips the `rm -i` alias.
 
 **Stay in scope:**
 - Never change comments or code orthogonal to the task

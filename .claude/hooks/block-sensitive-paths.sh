@@ -31,6 +31,8 @@ sensitive_patterns=(
   # Prefix-matches broker-health.json, broker.log, broker-ancestor/, broker-sentinel-mtime.
   # NOTE: state/locks/ is intentionally NOT here — the orchestrate skill writes locks inline on laptop.
   "$HOME/Downloads/ai/state/broker"
+  # Coredump blog secrets: prefix also covers .env.local, .env.production.
+  "$HOME/projects/coredump/.env"
 )
 
 for pattern in "${sensitive_patterns[@]}"; do
