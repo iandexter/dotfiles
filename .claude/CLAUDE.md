@@ -145,6 +145,7 @@ See `.claude/rules/git-workflow.md` for general PR review principles and the Con
   - Git (Databricks) → `~/etc/dotfiles/.claude/rules/databricks-git-workflow.md` (note: SSOT in Dropbox)
   - Work patterns → `~/etc/dotfiles/.claude/CLAUDE.md`
   - Domain-specific → `~/etc/dotfiles/.claude/CLAUDE_domain-specific.md`
+  - Personal (non-work) projects → `~/etc/dotfiles/.claude/rules/personal.md`; personal Write/Edit blocks → `~/etc/dotfiles/.claude/hooks/sensitive-paths.personal`. Neither is shared to the work repo.
 - Follow existing formatting and style
 - Add to the most relevant subsection or create new subsection if needed
 

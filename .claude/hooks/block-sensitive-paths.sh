@@ -31,9 +31,18 @@ sensitive_patterns=(
   # Prefix-matches broker-health.json, broker.log, broker-ancestor/, broker-sentinel-mtime.
   # NOTE: state/locks/ is intentionally NOT here — the orchestrate skill writes locks inline on laptop.
   "$HOME/Downloads/ai/state/broker"
-  # Coredump blog secrets: prefix also covers .env.local, .env.production.
-  "$HOME/projects/coredump/.env"
 )
+
+# Personal prefixes live in an unshared list next to this script, so the
+# shared copy of this hook names no personal projects. ~/ expands to $HOME/.
+personal_list="$(dirname "${BASH_SOURCE[0]}")/sensitive-paths.personal"
+if [[ -f "$personal_list" ]]; then
+  while IFS= read -r line; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" == "~/"* ]] && line="$HOME/${line#"~/"}"
+    sensitive_patterns+=("$line")
+  done < "$personal_list"
+fi
 
 for pattern in "${sensitive_patterns[@]}"; do
   if [[ "$resolved" == "$pattern" || "$resolved" == "$pattern"* ]]; then

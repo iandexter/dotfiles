@@ -1,0 +1,4 @@
+# Personal terms that must never reach the work repo (experimental-ian-marquez).
+# claude-share stops if one appears in the shared tree. Case-insensitive fixed strings.
+coredump
+cloudstart

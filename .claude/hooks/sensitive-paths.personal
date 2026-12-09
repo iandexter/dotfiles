@@ -1,0 +1,4 @@
+# Personal Write/Edit blocks, read by block-sensitive-paths.sh. Not shared to the work repo.
+# One path prefix per line. ~/ expands to $HOME/.
+# Coredump blog secrets: prefix also covers .env.local, .env.production.
+~/projects/coredump/.env

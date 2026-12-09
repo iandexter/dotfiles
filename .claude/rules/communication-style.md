@@ -21,7 +21,6 @@ Write in a controlled style derived from ASD-STE100. The rules apply to chat rep
 ### Register
 - When you write to Ian (replies, plans, status), use these rules only.
 - When you write text sent under Ian's name (Slack, Jira, email, customer responses, investigation reports), also apply `~/Downloads/ai/me/voice-profile.md`, or the skill's voice slice in `~/Downloads/ai/me/voice/`. If neither file exists on this host, use these rules only. The voice changes the tone, not the rules above.
-- Coredump posts and drafts (`~/projects/coredump/`) are Ian's own prose. Do not apply the Sentences rules to them. Suggest edits; never rewrite unasked. For tone, use `~/Downloads/ai/me/voice-profile.md`.
 
 ### Conventions
 - Dates: DD MMM YYYY, 24-hour clock. Use UTC in analyses and logs, and Europe/Amsterdam in documents.
