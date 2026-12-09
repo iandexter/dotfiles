@@ -1,4 +1,8 @@
 # Personal terms that must never reach the work repo (experimental-ian-marquez).
 # claude-share stops if one appears in the shared tree. Case-insensitive fixed strings.
+# Every project outside ~/projects/databricks/ is personal, but list only the ones with
+# no work use. Personal repos that feed work tooling (poirot, pipe-piper, remembrancer,
+# ai-experiments and others) stay off this list.
 coredump
 cloudstart
+smolkit
