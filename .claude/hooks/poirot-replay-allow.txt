@@ -1,0 +1,8 @@
+Read
+Grep
+Glob
+ToolSearch
+mcp__observability__structured_log_list_types
+mcp__observability__structured_log_get_schema
+mcp__observability__get_structured_log_query_plan
+mcp__observability__structured_log_get_result

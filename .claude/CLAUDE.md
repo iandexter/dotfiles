@@ -7,44 +7,24 @@ Instructions that apply to ALL sessions, regardless of project directory.
 - Factual accuracy and claims → `.claude/rules/factual-accuracy.md`
 - Coding guardrails (plan-before-code, comments, security, file safety, reviewing agent-authored changes) → `.claude/rules/coding-guardrails.md`
 - Git workflow (general / personal projects) → `.claude/rules/git-workflow.md`
+- Git workflow (Databricks repos, PR review) → `.claude/rules/databricks-git-workflow.md`
+- Databricks operations (tool precedence, Python style, Bazel, SAFE flags) → `.claude/rules/databricks-operations.md`
 - Work patterns (below)
 - Domain-specific guidelines (`CLAUDE_domain-specific.md`)
 
 ## Work patterns
 
-### Parallel tool execution
+### Tool calls
 
-**Always run tools in parallel unless there are dependencies:**
-- When multiple pieces of information are independent, execute all tool calls in a single message
-- Examples: reading multiple files, searching different sources, checking multiple logs
-- Only run tools sequentially when one depends on the output of another
-- This maximizes efficiency and reduces wait time
-- **Minimize total tool calls.** When making multiple changes to the same file, use one Edit with a broader context block instead of N separate Edits. When making similar changes across files, batch independent calls in a single message. Three tool calls doing one thing each is worse than one tool call doing three things.
-
-### When to use TodoWrite
-Use the TodoWrite tool when:
-- Task requires 3+ distinct steps
-- Complex implementation with multiple phases
-- User provides a list of tasks
-- Tracking progress helps user understand status
-
-**Best practices:**
-- Mark ONE task as in_progress before starting work
-- Complete tasks immediately after finishing (don't batch)
-- Remove tasks that become irrelevant
+**Minimize total tool calls.** When making multiple changes to the same file, use one Edit with a broader context block instead of N separate Edits. When making similar changes across files, batch independent calls in a single message. Three tool calls doing one thing each is worse than one tool call doing three things.
 
 ### When to ask clarifying questions
 
 Always ask before proceeding when:
-- Customer support issues: need timeline, scope, environment details
-- Requirements are ambiguous or incomplete
-- Missing critical context (workspace IDs, error messages, stack traces)
-- About to make assumptions that could lead to wrong solution
-- About to make an assumption about implementation approach
-- The request could be interpreted multiple ways
+- Customer support issues lack timeline, scope, environment details, workspace IDs, error messages or stack traces
+- Requirements, terms or acronyms are ambiguous, incomplete or open to more than one reading - even if one reading seems more likely
+- You are about to assume something about the solution or the implementation approach
 - You see potential inconsistencies in requirements
-- User uses ambiguous terms or acronyms - confirm meaning before proceeding
-- Even if one interpretation seems more likely, confirm with the user
 
 **Principle:** Better to ask one clarifying question than to investigate the wrong thing.
 
@@ -58,19 +38,12 @@ Separate research, planning, and implementation phases to avoid hallucination:
 - Check documentation, existing patterns, and constraints
 - Label what is observed vs. what is inferred
 
-**2. Plan second (propose, don't implement):**
-- Present 2-3 approaches with tradeoffs
-- Wait for user approval before writing code
-- Reference research findings to justify recommendations
+**2. Plan second (propose, don't implement):** follow "Plan before code" in `coding-guardrails.md`, and reference research findings to justify recommendations.
 
 **3. Implement last (after approval):**
 - Follow the approved plan
 - Don't drift from agreed approach without checking
 - Surface blockers immediately rather than working around them
-
-### Coding and security guardrails
-
-See `.claude/rules/coding-guardrails.md` for: plan-before-code rules, code-comment hierarchy, security rules (OWASP, sensitive data, destructive ops, agent-workflow security), file editing safety, and the playbook for reviewing agent-authored changes.
 
 ### File reading and sub-agent orchestration
 
@@ -102,7 +75,7 @@ Save Markdown output under `~/Downloads/ai/<subfolder>/` per the directory table
 ### Planning workflow
 
 **Writing plans:**
-- When planning, always write the final plan and detailed todos in a Markdown doc
+- When planning, always write the final plan and detailed todos in a Markdown doc, before executing anything
 - Save to `~/Downloads/ai/` with descriptive name (e.g., `feature_implementation_plan.md`)
 - Include:
   - High-level approach
@@ -110,12 +83,7 @@ Save Markdown output under `~/Downloads/ai/<subfolder>/` per the directory table
   - Dependencies and blockers
   - Estimated effort per task (only if asked)
   - Success criteria
-
-**Planning workflow principle:**
-- ALWAYS write the plan document first and save to `~/Downloads/ai/`
-- Present the plan location to the user for review
-- Wait for user approval before executing
-- This allows the user to review, modify, and refine the plan before changes are made
+- Present the plan location to the user and wait for approval, so the user can review, modify, and refine the plan first
 
 **Executing plans:**
 - When user says "Execute plan", follow the written plan and todos
@@ -123,10 +91,6 @@ Save Markdown output under `~/Downloads/ai/<subfolder>/` per the directory table
 - Update the plan document as you progress
 - Mark completed items clearly
 - Note any deviations or blockers encountered
-
-### Git workflow
-
-See `.claude/rules/git-workflow.md` for general PR review principles and the Conventional Commits format used in personal repositories. Databricks-specific git overrides live in the domain-specific section.
 
 ### CLAUDE.md updates
 
@@ -136,26 +100,19 @@ See `.claude/rules/git-workflow.md` for general PR review principles and the Con
 - `claude-build` enforces a 900-line total cap across CLAUDE.md + rules/*.md; a build that breaches the cap exits non-zero.
 
 **Self-modification:**
-- When user says "Always do this..." or "Never do this...", update the appropriate file:
+- When user says "Always do this..." or "Never do this...", update the appropriate file (`<dropbox>` = `~/Dropbox/Documents/Ian/tech/laptop/etc/claude`):
   - Communication style → `~/etc/dotfiles/.claude/rules/communication-style.md`
-  - Factual accuracy → `~/etc/dotfiles/.claude/rules/factual-accuracy.md`
+  - Factual accuracy → `<dropbox>/rules/factual-accuracy.md`
   - Coding/security/review → `~/etc/dotfiles/.claude/rules/coding-guardrails.md`
   - Git (general) → `~/etc/dotfiles/.claude/rules/git-workflow.md`
-  - Databricks operations → `~/etc/dotfiles/.claude/rules/databricks-operations.md` (note: SSOT in Dropbox)
-  - Git (Databricks) → `~/etc/dotfiles/.claude/rules/databricks-git-workflow.md` (note: SSOT in Dropbox)
+  - Databricks operations → `<dropbox>/rules/databricks-operations.md`
+  - Git (Databricks) → `<dropbox>/rules/databricks-git-workflow.md`
   - Work patterns → `~/etc/dotfiles/.claude/CLAUDE.md`
-  - Domain-specific → `~/etc/dotfiles/.claude/CLAUDE_domain-specific.md`
+  - Domain-specific → `<dropbox>/CLAUDE_domain-specific.md`
   - Personal (non-work) projects → `~/etc/dotfiles/.claude/rules/personal.md`; personal Write/Edit blocks → `~/etc/dotfiles/.claude/hooks/sensitive-paths.personal`. Neither is shared to the work repo.
 - Follow existing formatting and style
 - Add to the most relevant subsection or create new subsection if needed
-
-**Sync workflow (source of truth in dotfiles):**
-1. Determine which source file to update (see above)
-2. Run `claude-build` to regenerate `~/.claude/CLAUDE.md` and sync `rules/` from sources
-3. Check `.gitignore` before attempting git operations (domain-specific file is intentionally not tracked)
-4. Notify user that dotfiles are ready to review and commit
-5. After user reviews changes, commit and push dotfiles:
-   - `cd ~/etc/dotfiles && git add .claude/ && git commit -m "Update CLAUDE.md: [brief description]" && git push`
+- Deploy with `claude-build` per the `/claude-deploy-pipeline` skill. Commit dotfiles with a Conventional Commits message, after the user reviews the diff.
 
 ### Conflict resolution across CLAUDE.md files
 
@@ -171,4 +128,4 @@ Check `~/.bashrc`, `~/.aliases.d`, and `~/bin` for existing scripts before writi
 
 ### Self-improvement loop
 
-After any user correction, append a concise (1-2 line) entry to `memory/MEMORY.md` so the auto-memory layer can surface it next session. Remove entries that are obsolete.
+After any user correction, save a feedback memory per the harness memory rules, so the auto-memory layer can surface it next session. Remove memories that are obsolete.
