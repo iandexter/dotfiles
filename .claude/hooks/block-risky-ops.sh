@@ -70,20 +70,19 @@ if echo "$cmd" | grep -Eq '(curl[^|;&]*(-X|--request)[[:space:]]*(POST|PUT|PATCH
 fi
 
 # 4c. Push-to-publish. The Coredump blog deploys on every push (Workers Builds),
-#     so a push from that repo is a publish, not a routine sync. Matches the repo
-#     exactly or below it, never a sibling such as coredump-old. Catches the hook
-#     cwd, `git -C <repo> push`, and `cd <repo> && git push`.
-publish_repo="$HOME/projects/coredump"
-repo_ref_re="(~|\\\$HOME|\\\$\\{HOME\\}|${HOME})/projects/coredump([/[:space:];&|\"']|\$)"
-in_publish_repo() { [[ "$1" == "$publish_repo" || "$1" == "$publish_repo/"* ]]; }
-cd_into_repo=0
-echo "$raw_cmd" | grep -Eq "(^|[[:space:];&|])cd[[:space:]]+[\"']?${repo_ref_re}" && cd_into_repo=1
-while IFS= read -r _seg; do
-  git_subcmd "$_seg" push || continue
-  if in_publish_repo "$hook_cwd" || (( cd_into_repo )) || echo "$_seg" | grep -Eq "$repo_ref_re"; then
-    [[ "${ALLOW_PUBLISH_PUSH:-0}" == "1" ]] || block "git push from the Coredump repo publishes the site." "ALLOW_PUBLISH_PUSH"
+#     so a push from ANY checkout of it (main clone or any worktree) is a
+#     publish. lib-coredump.sh resolves every repository the command could
+#     target (cwd, cd, -C, --git-dir, GIT_DIR) by canonical identity, and
+#     counts a target it can't resolve as Coredump (spec P0a, D89).
+if [[ -f "$_nd/lib-coredump.sh" ]]; then
+  . "$_nd/lib-coredump.sh"
+  if coredump_push_blocked "$raw_cmd" "${hook_cwd:-$PWD}"; then
+    [[ "${ALLOW_PUBLISH_PUSH:-0}" == "1" ]] || block "git push targets the Coredump repo (or a repo the hook can't identify); a push publishes the site." "ALLOW_PUBLISH_PUSH"
   fi
-done <<< "${norm:-$raw_cmd}"
+elif echo "$raw_cmd" | grep -Eq '(^|[[:space:];&|])git([[:space:]].*)?[[:space:]]push([[:space:]]|$)'; then
+  # Fail closed: without the helper the hook can't tell where a push goes.
+  [[ "${ALLOW_PUBLISH_PUSH:-0}" == "1" ]] || block "git push guard helper (lib-coredump.sh) is missing." "ALLOW_PUBLISH_PUSH"
+fi
 
 # 4d. Host / CMS / repo-visibility writes that can publish or delete content.
 #     `wrangler deploy` is section 4 (ALLOW_DEPLOY). `gh api` defaults to POST
