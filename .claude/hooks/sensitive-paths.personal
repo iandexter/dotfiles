@@ -2,3 +2,7 @@
 # One path prefix per line. ~/ expands to $HOME/.
 # Coredump .env files (every checkout, worktrees included) are checked by
 # sensitive-paths.personal.sh, which compares repository identity (spec P0e).
+# PII term store (spec P0d R5): config, key, list and allow list; only the owner changes them.
+~/projects/coredump/private/pii.
+~/projects/coredump/private/terms.hash
+~/projects/coredump/private/allow.txt

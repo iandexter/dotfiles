@@ -12,7 +12,20 @@
 # SSOT: ~/etc/dotfiles/.claude/hooks/block-secret-writes.sh ; deployed by claude-build.
 
 set -uo pipefail
-content=$(jq -r '.tool_input.content // .tool_input.new_string // ""' 2>/dev/null)
+input=$(cat)
+# Enrolled PII terms (spec P0d, D92). pii-hook.py allows when protection is off
+# and blocks on every error once it is on. Personal: the shared copy omits it.
+if [[ -f "$HOME/projects/coredump/private/pii.json" ]]; then
+  _pii="$(dirname "${BASH_SOURCE[0]:-$0}")/pii-hook.py"
+  if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$_pii" ]]; then
+    echo "Blocked: PII term guard can't run (python3 or pii-hook.py missing); protection fails closed." >&2; exit 2
+  fi
+  if ! _why=$(printf '%s' "$input" | python3 -I "$_pii" write); then
+    echo "Blocked: ${_why:-PII term guard failed}" >&2; exit 2
+  fi
+fi
+
+content=$(jq -r '.tool_input.content // .tool_input.new_string // ""' <<<"$input" 2>/dev/null)
 [[ -z "$content" ]] && exit 0
 [[ "${ALLOW_SECRET_WRITE:-0}" == "1" ]] && exit 0
 

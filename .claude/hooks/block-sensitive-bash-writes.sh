@@ -19,6 +19,18 @@
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // .command // ""' <<<"$input" 2>/dev/null)
 hook_cwd=$(jq -r '.cwd // ""' <<<"$input" 2>/dev/null)
+
+# Enrolled PII terms (spec P0d, D92). pii-hook.py allows when protection is off
+# and blocks on every error once it is on. Personal: the shared copy omits it.
+if [[ -f "$HOME/projects/coredump/private/pii.json" ]]; then
+  _pii="$(dirname "${BASH_SOURCE[0]:-$0}")/pii-hook.py"
+  if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$_pii" ]]; then
+    echo "Blocked: PII term guard can't run (python3 or pii-hook.py missing); protection fails closed." >&2; exit 2
+  fi
+  if ! _why=$(printf '%s' "$input" | python3 -I "$_pii" bash); then
+    echo "Blocked: ${_why:-PII term guard failed}" >&2; exit 2
+  fi
+fi
 # Unwrap wrapped invocations (bash -c, env, docker/podman run, ...) so they cannot bypass the matcher; see lib-bash-normalize.sh.
 # normalize_bash_cmd splits on ; & | and newlines, so $segments holds one sub-command per line.
 # The second pass deletes quote characters instead of replacing them with spaces, so a path split by
@@ -45,6 +57,10 @@ sensitive_patterns=(
   "$HOME/.claude.json"
   "$HOME/.config/mcp/config.json"
   "$HOME/Downloads/ai/state/broker"
+  # PII term store (spec P0d R5): only the owner changes it.
+  "$HOME/projects/coredump/private/pii."
+  "$HOME/projects/coredump/private/terms.hash"
+  "$HOME/projects/coredump/private/allow.txt"
 )
 
 # Also match the unexpanded spellings of the home dir that commands use: the literal
@@ -59,7 +75,7 @@ sensitive_patterns+=("${extra[@]}")
 # Write verbs, as the FIRST token of a sub-command (optionally behind sudo), or
 # after find -exec/-execdir. Anchoring at the start keeps `grep install ~/.npmrc`
 # a read.
-verb='(tee|cp|mv|install|ln|rsync|truncate|chmod|chown)'
+verb='(tee|cp|mv|install|ln|rsync|truncate|chmod|chown|rm|unlink)'
 sudo_prefix='(sudo[[:space:]]+(-[^[:space:]]+[[:space:]]+)*)?'
 verb_re="^${sudo_prefix}${verb}([[:space:]]|\$)|-exec(dir)?[[:space:]]+${verb}([[:space:]]|\$)"
 sed_i_re='^(sudo[[:space:]]+)?(sed|perl|ruby)[[:space:]]+(.*[[:space:]])?(-[A-Za-z]*i[^[:space:]]*|--in-place[^[:space:]]*)([[:space:]]|$)'
