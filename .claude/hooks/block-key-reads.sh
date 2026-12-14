@@ -35,11 +35,19 @@ case "$tool" in
     if grep -Eq '(pii|gate|fingerprint)\.key|private/[^[:space:]]*\.key' <<<"$c2"; then
       block "The command names a key file."
     fi
-    # Reading or copying from private/ with a content tool or a glob (cat private/*, grep -r . private/).
-    if grep -Eq 'private(/|[[:space:]]|$)' <<<"$c2" && \
-       grep -Eq '(^|[;&|[:space:]])(cat|head|tail|less|more|xxd|od|hexdump|base64|strings|cp|rsync|tar|zip|grep|rg|ag|awk|sed|python3?|perl|ruby|node)([[:space:]]|$)' <<<"$c2" && \
-       grep -Eq 'private/\*|private/?([[:space:]]|$)|-r[a-zA-Z]*[[:space:]].*private' <<<"$c2"; then
-      block "The command reads or copies the private/ folder as a whole."
-    fi ;;
+    # Reading or copying private/ as a whole with a content tool (cat private/*,
+    # grep -r . private/, tar czf x private). Judged per sub-command: the tool must be the
+    # sub-command's first word, so `mkdir private && cp a b` is not a read. Quoted text
+    # inside an inline script (python3 - <<EOF ...) is not a sub-command, so it passes.
+    _nd="$(dirname "${BASH_SOURCE[0]:-$0}")"; segs="$c2"
+    [[ -f "$_nd/lib-bash-normalize.sh" ]] && { . "$_nd/lib-bash-normalize.sh"; segs="$(normalize_bash_cmd "${c%%<<*}")"; }
+    while IFS= read -r seg; do
+      [[ -z "$seg" ]] && continue
+      if grep -Eq '^(cat|head|tail|less|more|xxd|od|hexdump|base64|strings|cp|rsync|tar|zip|grep|rg|ag|awk|sed|python3?|perl|ruby|node)([[:space:]]|$)' <<<"$seg" && \
+         grep -Eq '(^|[[:space:]=])private(/\*|/?([[:space:]]|$))' <<<"$seg"; then
+        block "The command reads or copies the private/ folder as a whole."
+      fi
+    done <<< "$segs"
+    ;;
 esac
 exit 0
