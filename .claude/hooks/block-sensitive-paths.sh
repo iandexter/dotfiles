@@ -55,4 +55,16 @@ for pattern in "${sensitive_patterns[@]}"; do
   fi
 done
 
+# Personal checks that need more than a prefix (repository identity, symlinks)
+# live in an unshared script next to this one. It defines
+# personal_path_blocked <path>: return 0 to block, and print the reason.
+personal_check="$(dirname "${BASH_SOURCE[0]}")/sensitive-paths.personal.sh"
+if [[ -f "$personal_check" ]]; then
+  . "$personal_check"
+  if reason=$(personal_path_blocked "$resolved"); then
+    echo "Blocked: Write/Edit to '$file_path': $reason" >&2
+    exit 2
+  fi
+fi
+
 exit 0

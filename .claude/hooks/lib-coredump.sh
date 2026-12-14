@@ -140,3 +140,56 @@ coredump_push_blocked() {
   done < <(normalize_bash_cmd "$raw")
   return 1
 }
+
+# --- .env guards (spec P0e) --------------------------------------------------
+
+# coredump_env_write_blocked <absolute path>
+# 0 (true) when the basename is .env* and the nearest existing ancestor is in a
+# Coredump checkout or can't be classified. Symlinked parents are followed, so
+# an alias or a new file under a symlink into a worktree still counts.
+coredump_env_write_blocked() {
+  local p="$1" base anc st
+  base="${p##*/}"
+  [[ "$base" == .env* ]] || return 1
+  anc="${p%/*}"; [[ -z "$anc" ]] && anc="/"
+  while [[ ! -d "$anc" && "$anc" != "/" && -n "$anc" ]]; do anc="${anc%/*}"; [[ -z "$anc" ]] && anc="/"; done
+  coredump_state "$anc"; st=$?
+  (( st == 0 || st == 2 ))
+}
+
+# coredump_bash_env_write <raw command> <cwd>
+# 0 (true) when a sub-command writes a .env* file (redirect, tee, cp, mv,
+# install, ln, rsync, truncate, dd of=, sed/perl -i) that coredump_env_write_blocked
+# flags. Relative targets resolve against the cwd and any earlier cd.
+coredump_bash_env_write() {
+  local raw="$1" cur="${2:-$PWD}" seg tok t p n i
+  local -a toks cands
+  while IFS= read -r seg; do
+    [[ -z "$seg" ]] && continue
+    read -ra toks <<< "$seg"; n=${#toks[@]}
+    if [[ "${toks[0]}" == cd || "${toks[0]}" == pushd ]]; then
+      if (( n == 1 )); then cur="$HOME"; else cur=$(_coredump_resolve "$cur" "${toks[1]}") || cur="?"; fi
+      continue
+    fi
+    cands=()
+    # Redirect targets anywhere in the segment: >f, > f, x>>f, 2>f, &>f.
+    while IFS= read -r t; do
+      t="${t#*>}"; t="${t#>}"; t="${t#"${t%%[![:space:]]*}"}"
+      [[ -n "$t" && "$t" != \&* ]] && cands+=("$t")
+    done < <(printf '%s\n' "$seg" | grep -Eo '>>?[[:space:]]*[^[:space:]>&]+')
+    # Write verbs: every argument is a candidate (over-blocks a .env read by cp).
+    if [[ "${toks[0]}" =~ ^(tee|cp|mv|install|ln|rsync|truncate|sed|perl|dd)$ ]]; then
+      for (( i = 1; i < n; i++ )); do
+        tok="${toks[$i]#of=}"
+        [[ "${toks[0]}" =~ ^(sed|perl)$ && ! "$seg" =~ (^|[[:space:]])-[A-Za-z]*i ]] && break
+        [[ "$tok" == -* ]] || cands+=("$tok")
+      done
+    fi
+    for t in ${cands[@]+"${cands[@]}"}; do
+      [[ "${t##*/}" == .env* ]] || continue
+      p=$(_coredump_resolve "$cur" "$t") || return 0
+      coredump_env_write_blocked "$p" && return 0
+    done
+  done < <(normalize_bash_cmd "$raw")
+  return 1
+}

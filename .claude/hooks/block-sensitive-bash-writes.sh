@@ -45,7 +45,6 @@ sensitive_patterns=(
   "$HOME/.claude.json"
   "$HOME/.config/mcp/config.json"
   "$HOME/Downloads/ai/state/broker"
-  "$HOME/projects/coredump/.env"
 )
 
 # Also match the unexpanded spellings of the home dir that commands use: the literal
@@ -86,24 +85,18 @@ while IFS= read -r seg; do
   done
 done <<< "$segments"
 
-# Relative .env writes inside the Coredump repo (`echo X > .env.local` with the
-# repo as cwd) never contain the absolute path above, so check them by name.
-if [[ "$hook_cwd" == "$HOME/projects/coredump" || "$hook_cwd" == "$HOME/projects/coredump/"* ]]; then
-  env_re='(^|[[:space:]/])\.env[^[:space:]/]*([[:space:]]|$)'
-  while IFS= read -r seg; do
-    [[ -z "$seg" ]] && continue
-    write=0
-    echo "$seg" | grep -Eq -- '>>?[[:space:]]*(\./)?\.env' && write=1
-    if [[ "$write" == 0 ]] && echo "$seg" | grep -Eq -- "$env_re"; then
-      for re in "$verb_re" "$sed_i_re" "$awk_i_re" "$dd_re"; do
-        echo "$seg" | grep -Eq -- "$re" && write=1
-      done
-    fi
-    if [[ "$write" == 1 ]]; then
-      echo "Blocked: Bash command appears to write a .env file in the Coredump repo. Tokens belong in the Cloudflare dashboard or keychain; Ian edits .env files by hand." >&2
-      exit 2
-    fi
-  done <<< "$segments"
+# .env writes in any Coredump checkout (main clone, worktrees, symlinked aliases),
+# absolute or relative to the cwd or an earlier cd. lib-coredump.sh compares
+# repository identity and blocks when the directory can't be classified (P0e).
+if [[ -f "$_nd/lib-coredump.sh" ]]; then
+  . "$_nd/lib-coredump.sh"
+  if coredump_bash_env_write "$cmd" "${hook_cwd:-$PWD}"; then
+    echo "Blocked: Bash command appears to write a .env file in a Coredump checkout (or a directory the hook can't classify). Tokens belong in the Cloudflare dashboard or keychain; edit .env files by hand." >&2
+    exit 2
+  fi
+elif echo "$cmd" | grep -Eq 'projects/coredump[^[:space:]]*/\.env|(>|tee|cp|mv)[^;&|]*\.env' && [[ "$hook_cwd" == *"/projects/coredump"* ]]; then
+  echo "Blocked: .env write near the Coredump repo, and the guard helper (lib-coredump.sh) is missing." >&2
+  exit 2
 fi
 
 exit 0
