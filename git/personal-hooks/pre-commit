@@ -3,6 +3,13 @@
 # Delegates to $GITHOOKS_UPSTREAM_DIR/pre-commit when set and executable
 # (e.g., a vendor-supplied secret-scan hook). No-op otherwise.
 
+# A repo's own .githooks/pre-commit runs first, if the repo has one (e.g. Coredump's
+# privacy gate). It must pass before any upstream hook runs.
+repo_hook="$(git rev-parse --show-toplevel 2>/dev/null)/.githooks/pre-commit"
+if [ -x "$repo_hook" ]; then
+  "$repo_hook" "$@" || exit $?
+fi
+
 upstream="${GITHOOKS_UPSTREAM_DIR:-}/pre-commit"
 if [ -n "${GITHOOKS_UPSTREAM_DIR:-}" ] && [ -x "$upstream" ]; then
   exec "$upstream" "$@"
