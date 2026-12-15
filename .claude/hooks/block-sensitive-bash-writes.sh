@@ -20,17 +20,6 @@ input=$(cat)
 cmd=$(jq -r '.tool_input.command // .command // ""' <<<"$input" 2>/dev/null)
 hook_cwd=$(jq -r '.cwd // ""' <<<"$input" 2>/dev/null)
 
-# Enrolled PII terms (spec P0d, D92). pii-hook.py allows when protection is off
-# and blocks on every error once it is on. Personal: the shared copy omits it.
-if [[ -f "$HOME/projects/coredump/private/pii.json" ]]; then
-  _pii="$(dirname "${BASH_SOURCE[0]:-$0}")/pii-hook.py"
-  if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$_pii" ]]; then
-    echo "Blocked: PII term guard can't run (python3 or pii-hook.py missing); protection fails closed." >&2; exit 2
-  fi
-  if ! _why=$(printf '%s' "$input" | python3 -I "$_pii" bash); then
-    echo "Blocked: ${_why:-PII term guard failed}" >&2; exit 2
-  fi
-fi
 # Unwrap wrapped invocations (bash -c, env, docker/podman run, ...) so they cannot bypass the matcher; see lib-bash-normalize.sh.
 # normalize_bash_cmd splits on ; & | and newlines, so $segments holds one sub-command per line.
 # The second pass deletes quote characters instead of replacing them with spaces, so a path split by

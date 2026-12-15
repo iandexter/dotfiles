@@ -7,6 +7,10 @@ Usage (from a hook, with the hook's JSON on stdin):
                                   Coredump checkout's content/ or the private/ folder.
   python3 -I pii-hook.py bash     Bash: checks the command text, raw and composed.
 
+Work roots: "work_roots" in the config (default empty) lists work trees the check skips.
+Write/Edit under a work root is allowed. Bash is allowed when cwd is under a work root and
+the command text does not name "coredump". A root that overlaps the coredump repo fails closed.
+
 Exit 0 = allow, 2 = block (reason on stdout, never the term itself).
 
 States: no config, or "enabled": false -> allow. Once enabled, every error blocks:
@@ -65,6 +69,27 @@ def real_destination(path: str) -> Path:
     return p.resolve().joinpath(*rest)
 
 
+def work_roots(cfg: dict) -> list[Path]:
+    """Read "work_roots" from the config (default empty). Fails closed on a bad list or an overlap with the repo."""
+    raw = cfg.get("work_roots", [])
+    if not isinstance(raw, list) or not all(isinstance(r, str) and r for r in raw):
+        block("PII term guard: work_roots must be a list of paths.")
+    repo = ROOT.resolve()
+    roots = [Path(r).expanduser().resolve() for r in raw]
+    for r in roots:
+        if r == repo or repo in r.parents or r in repo.parents:
+            block("PII term guard: a work root overlaps the coredump repo; fix work_roots.")
+    return roots
+
+
+def under_work_root(path: str, roots: list[Path]) -> bool:
+    """True when the path resolves under a work root. A path with '..' never qualifies."""
+    if not path or ".." in Path(path).parts:
+        return False
+    real = real_destination(path)
+    return any(r == real or r in real.parents for r in roots)
+
+
 def exempt(path: str) -> bool:
     real = real_destination(path)
     private = (ROOT / "private").resolve()
@@ -108,11 +133,13 @@ def main() -> None:
     if not CONFIG.exists():
         allow()
     try:
-        enabled = json.loads(CONFIG.read_text()).get("enabled") is True
+        cfg = json.loads(CONFIG.read_text())
+        enabled = cfg.get("enabled") is True
     except (OSError, ValueError, AttributeError):
         block("PII term guard: config unreadable.")
     if not enabled:
         allow()
+    roots = work_roots(cfg)
     if not TOOL.exists():
         block("PII term guard: tools/pii_terms.py is missing from the main checkout.")
     try:
@@ -121,11 +148,14 @@ def main() -> None:
     except (ValueError, AttributeError):
         block("PII term guard: hook input unreadable.")
     if mode == "write":
-        if exempt(ti.get("file_path", "")):
+        path = ti.get("file_path", "")
+        if exempt(path) or under_work_root(path, roots):
             allow()
         text = write_text(ti)
     elif mode == "bash":
         text = bash_text(ti)
+        if under_work_root(data.get("cwd", ""), roots) and "coredump" not in text.lower():
+            allow()
     else:
         block("PII term guard: unknown mode.")
     data_bytes = text.encode("utf-8", errors="replace")
