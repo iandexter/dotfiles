@@ -90,6 +90,14 @@ while IFS= read -r seg; do
   done
 done <<< "$segments"
 
+# The owner's one-time pass for a provider call in a Coredump session (guard-external-actions.sh,
+# D87). Only the owner makes it, with a `!` command, which no hook sees: any agent command that
+# names it is refused, whatever the verb (touch, python, a redirect).
+if [[ "$segments" == *coredump-provider-ok* ]]; then
+  echo "Blocked: only the owner creates the Coredump provider pass (! touch ~/.claude/coredump-provider-ok). Ask in chat." >&2
+  exit 2
+fi
+
 # .env writes in any Coredump checkout (main clone, worktrees, symlinked aliases),
 # absolute or relative to the cwd or an earlier cd. lib-coredump.sh compares
 # repository identity and blocks when the directory can't be classified (P0e).

@@ -6,3 +6,6 @@
 ~/projects/coredump/private/pii.
 ~/projects/coredump/private/terms.hash
 ~/projects/coredump/private/allow.txt
+
+# The owner-only pass for a provider call in a Coredump session (D87; guard-external-actions.sh).
+~/.claude/coredump-provider-ok
