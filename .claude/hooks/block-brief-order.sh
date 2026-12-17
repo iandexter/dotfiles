@@ -56,6 +56,8 @@ case "$tool" in
     check_path "$(jq -r '.tool_input.path // ""' <<<"$input")" ;;
   Bash)
     cmd=$(jq -r '.tool_input.command // ""' <<<"$input")
+    # Quotes are dropped first so brief-""01234567.md and 'brief-'+'x.md' still form one token.
+    cmd=${cmd//[\'\"]/}
     # A path token is a run of non-separator characters that contains "brief".
     q="'"
     tok_class="[^][:space:]\"${q}\`;|&<>()=]"

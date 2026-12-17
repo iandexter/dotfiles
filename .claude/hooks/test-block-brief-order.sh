@@ -43,6 +43,8 @@ check "Bash sed of a relative brief path" 2 "$(bash_in "$case_dir" "sed -n 1,5p 
 check "Bash python open of a quoted brief path" 2 "$(bash_in "$root" "python3 -c \"print(open('$case_dir/brief-01234567.md').read())\"")"
 check "Bash glob over brief files" 2 "$(bash_in "$root" "cat $case_dir/brief-*.md")"
 check "Bash name after an assignment" 2 "$(bash_in "$root" "F=$case_dir/brief.md; cat \$F")"
+check "Bash name split by empty quotes" 2 "$(bash_in "$root" "cat $case_dir/brief-\"\"01234567.md")"
+check "Python open with a name split by quotes and +" 2 "$(bash_in "$root" "python3 -c \"print(open('$case_dir/brief-'+'01234567.md').read())\"")"
 check "Malformed brief-named path in evidence dir, stdin not JSON" 2 "not json brief"
 check "brief_fetch.py open is allowed (the helper refuses)" 0 "$(bash_in "$root" "python3 -I ~/.claude/skills/investigate-support/scripts/brief_fetch.py open --case 01234567 --evidence-dir $case_dir")"
 check "brief_fetch.py check is allowed" 0 "$(bash_in "$root" "python3 -I ~/.claude/skills/investigate-support/scripts/brief_fetch.py check --evidence-dir $case_dir")"
