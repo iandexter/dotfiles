@@ -136,6 +136,7 @@ pre "Bash name built at run time (.b\${X})" 2 "$(bash_in / "X=rief; cat $D/.b\${
 pre "Bash glob on the key name" 2 "$(bash_in / "cat ~/.claude/state/brief-hook.k*")"
 pre "Bash glob on the stamp name" 2 "$(bash_in / "cp $D/.brief-stam?.json /tmp/x")"
 pre "MultiEdit under .brief" 2 "$(tool MultiEdit / "$(jq -cn --arg p "$B" '{file_path:$p, edits:[]}')")"
+pre "Bash with a bracket that is not a range, near a guard word (no crash)" 0 "$(bash_in / "tr '[k-b]' x < $root/notes.md; echo brief-hook")"
 pre "Bash read-only tail of the audit log" 0 "$(bash_in / "tail -3 $D/.brief-audit.jsonl")"
 pre "Bash grep for brief_fetch in a notes file (not a helper call)" 0 "$(bash_in / "grep -n brief_fetch $root/notes.md")"
 pre "Bash git add of brief_fetch.py (not a helper call)" 0 "$(bash_in / "git -C $root add skill/scripts/brief_fetch.py")"

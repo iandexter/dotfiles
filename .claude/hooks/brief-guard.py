@@ -83,7 +83,13 @@ def component_is(comp: str, name: str) -> bool:
     if comp == name:
         return True
     match = _GLOB.search(comp)
-    if not match or not fnmatch.fnmatchcase(name, comp):
+    if not match or " " in comp:
+        return False
+    try:
+        if not fnmatch.fnmatchcase(name, comp):
+            return False
+    except re.error:
+        # A bracket the shell would not read as a range (for example `[k-b]`) is not a glob of NAME.
         return False
     prefix = comp[:match.start()]
     return prefix.startswith(".") if name.startswith(".") else len(prefix) >= 2
