@@ -1,75 +1,282 @@
 #!/usr/bin/env bash
-# Tests for block-brief-order.sh (T-1056). Run: bash test-block-brief-order.sh
-# Tests the hook beside this script unless HOOK names another copy.
-# Cases run in phases: before findings, after findings, then a malformed findings file.
+# Tests for the brief guard (T-1056, hardened in T-1062): block-brief-order.sh (PreToolUse),
+# brief-guard-post.sh (PostToolUse) and `brief_fetch.py check`. Run: bash test-block-brief-order.sh
+#
+# Everything is synthetic: case numbers, comment text, session and agent ids. No case is read and no
+# MCP tool is called; the hooks get JSON on stdin. The guard state (key, arm records) lives in a temp
+# dir through BRIEF_GUARD_STATE_DIR, so the real key is never touched. BRIEF_LIB_DIR selects the
+# Poirot scripts (default: the deployed skill). PRE and POST select other hook copies.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-HOOK="${HOOK:-$here/block-brief-order.sh}"
-root=$(mktemp -d "${TMPDIR:-/tmp}/brief-order-test.XXXXXX")
-case_dir="$root/Downloads/ai/investigations/01234567"
-elsewhere="$root/elsewhere"
-evidence_dir="$root/evidence"
-mkdir -p "$case_dir" "$elsewhere" "$evidence_dir"
+PRE="${PRE:-$here/block-brief-order.sh}"
+POST="${POST:-$here/brief-guard-post.sh}"
+export BRIEF_LIB_DIR="${BRIEF_LIB_DIR:-$HOME/.claude/skills/investigate-support/scripts}"
+HELPER="$BRIEF_LIB_DIR/brief_fetch.py"
+root=$(mktemp -d "${TMPDIR:-/tmp}/brief-guard-test.XXXXXX")
+export BRIEF_GUARD_STATE_DIR="$root/state"
+pages="$root/pages"
+mkdir -p "$pages"
+CASE=01990001
+SID=session-synthetic-1
 pass=0
 fail=0
 
-# check NAME WANT_EXIT JSON: run the hook on JSON and compare its exit code.
-check() {
-  local name="$1" want="$2" input="$3" got err
-  err=$(printf '%s' "$input" | bash "$HOOK" 2>&1 >/dev/null)
-  got=$?
-  if [[ "$got" == "$want" ]]; then
-    pass=$((pass + 1))
-    echo "ok    exit=$got  $name"
-  else
-    fail=$((fail + 1))
-    echo "FAIL  exit=$got want=$want  $name  stderr: $err"
-  fi
+ok() { pass=$((pass + 1)); echo "ok    $*"; }
+bad() { fail=$((fail + 1)); echo "FAIL  $*"; }
+
+# pre NAME WANT_EXIT JSON: run the PreToolUse hook and compare its exit code.
+pre() {
+  local name="$1" want="$2" err got
+  err=$(printf '%s' "$3" | bash "$PRE" 2>&1 >/dev/null); got=$?
+  if [[ "$got" == "$want" ]]; then ok "exit=$got  $name"; else bad "exit=$got want=$want  $name  stderr: $err"; fi
+}
+post() { printf '%s' "$1" | bash "$POST" >/dev/null 2>&1; }
+# want NAME WANT_EXIT CMD...: run a command and compare its exit code.
+want() {
+  local name="$1" code="$2"; shift 2
+  "$@" >/dev/null 2>&1; local got=$?
+  if [[ "$got" == "$code" ]]; then ok "exit=$got  $name"; else bad "exit=$got want=$code  $name"; fi
+}
+# check_case NAME WANT DIR [--output F]: run brief_fetch.py check, print its output, compare PASS/FAIL.
+check_case() {
+  local name="$1" want="$2" dir="$3"; shift 3
+  local out; out=$(/usr/bin/python3 -I "$HELPER" check "$dir" "$@" 2>&1)
+  local first=${out%%$'\n'*}
+  if [[ "$first" == "$want" ]]; then ok "check=$first  $name"; else bad "check=$first want=$want  $name"; fi
+  sed 's/^/        /' <<<"$out"
 }
 
-read_in() { jq -cn --arg c "$1" --arg p "$2" '{tool_name:"Read", cwd:$c, tool_input:{file_path:$p}}'; }
-grep_in() { jq -cn --arg c "$1" --arg p "$2" '{tool_name:"Grep", cwd:$c, tool_input:{pattern:"x", path:$p}}'; }
-bash_in() { jq -cn --arg c "$1" --arg m "$2" '{tool_name:"Bash", cwd:$c, tool_input:{command:$m}}'; }
+tool() {  # tool NAME CWD INPUT_JSON [AGENT_ID] [AGENT_TYPE]
+  jq -cn --arg t "$1" --arg c "$2" --argjson i "$3" --arg s "$SID" --arg a "${4:-}" --arg y "${5:-}" \
+    '{session_id:$s, tool_use_id:"toolu_synthetic", tool_name:$t, cwd:$c, tool_input:$i}
+     + (if $a == "" then {} else {agent_id:$a} end) + (if $y == "" then {} else {agent_type:$y} end)'
+}
+read_in() { tool Read "$1" "$(jq -cn --arg p "$2" '{file_path:$p}')"; }
+bash_in() { tool Bash "$1" "$(jq -cn --arg m "$2" '{command:$m}')" "${3:-}" "${4:-}"; }
+write_post() {  # write_post DIR TEXT USE_ID: the Write succeeds, then the PostToolUse hook runs
+  printf '%s' "$2" > "$1/findings-pre-brief.md"
+  post "$(jq -cn --arg s "$SID" --arg u "$3" --arg p "$1/findings-pre-brief.md" --arg x "$2" \
+    '{session_id:$s, tool_use_id:$u, tool_name:"Write", cwd:"/", tool_input:{file_path:$p, content:$x}, tool_response:{filePath:$p, type:"create"}}')"
+}
+open_post() {  # open_post DIR: the helper's open runs, then the PostToolUse hook sees the Bash call
+  local out; out=$(/usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$1" 2>/dev/null)
+  post "$(jq -cn --arg s "$SID" --arg m "python3 -I $HELPER open --case $CASE --evidence-dir $1" --arg o "$out" \
+    '{session_id:$s, tool_use_id:"toolu_open", tool_name:"Bash", cwd:"/", tool_input:{command:$m}, tool_response:{stdout:$o, stderr:""}}')"
+  printf '%s' "$out"
+}
 
-echo "== phase 1: no findings-pre-brief.md"
-check "Read brief-<case>.md in investigations dir" 2 "$(read_in "$root" "$case_dir/brief-01234567.md")"
-check "Read brief.md in investigations dir" 2 "$(read_in "$root" "$case_dir/brief.md")"
-check "Read brief.md in evidence dir" 2 "$(read_in "$root" "$evidence_dir/brief.md")"
-check "Read brief relative to session cwd" 2 "$(read_in "$case_dir" "brief-01234567.md")"
-check "Grep path names a brief" 2 "$(grep_in "$root" "$case_dir/brief-01234567.md")"
-check "Bash cat of an absolute brief path" 2 "$(bash_in "$root" "cat $case_dir/brief-01234567.md")"
-check "Bash sed of a relative brief path" 2 "$(bash_in "$case_dir" "sed -n 1,5p brief.md")"
-check "Bash python open of a quoted brief path" 2 "$(bash_in "$root" "python3 -c \"print(open('$case_dir/brief-01234567.md').read())\"")"
-check "Bash glob over brief files" 2 "$(bash_in "$root" "cat $case_dir/brief-*.md")"
-check "Bash name after an assignment" 2 "$(bash_in "$root" "F=$case_dir/brief.md; cat \$F")"
-check "Bash name split by empty quotes" 2 "$(bash_in "$root" "cat $case_dir/brief-\"\"01234567.md")"
-check "Python open with a name split by quotes and +" 2 "$(bash_in "$root" "python3 -c \"print(open('$case_dir/brief-'+'01234567.md').read())\"")"
-check "Malformed brief-named path in evidence dir, stdin not JSON" 2 "not json brief"
-check "brief_fetch.py open is allowed (the helper refuses)" 0 "$(bash_in "$root" "python3 -I ~/.claude/skills/investigate-support/scripts/brief_fetch.py open --case 01234567 --evidence-dir $case_dir")"
-check "brief_fetch.py check is allowed" 0 "$(bash_in "$root" "python3 -I ~/.claude/skills/investigate-support/scripts/brief_fetch.py check --evidence-dir $case_dir")"
-check "Read findings-pre-brief.md (not a brief)" 0 "$(read_in "$root" "$case_dir/findings-pre-brief.md")"
-check "Read brief-plan.txt (not a brief)" 0 "$(read_in "$root" "$case_dir/brief-plan.txt")"
-check "Read notes.md in investigations dir" 0 "$(read_in "$root" "$case_dir/notes.md")"
-check "Read brief.md outside evidence or investigations" 0 "$(read_in "$root" "$elsewhere/brief.md")"
-check "Bash cat of brief-<case>.md outside evidence or investigations" 0 "$(bash_in "$root" "cat $elsewhere/brief-01234567.md")"
-check "Bash word brief in plain text" 0 "$(bash_in "$root" "echo 'brief summary' > $elsewhere/note.txt")"
-check "Bash command with no brief mention" 0 "$(bash_in "$root" "ls $case_dir")"
-check "Write tool is outside the matcher" 0 "$(jq -cn --arg p "$case_dir/brief-01234567.md" '{tool_name:"Write", cwd:"/", tool_input:{file_path:$p, content:"x"}}')"
+cat > "$pages/page-1.txt" <<'EOF'
+support_case_comments:
+  [0]:
+    comment_id: a0000000000000AAA
+    created_by_name: Synthetic Engineer
+    created_ts: 2026-12-15T10:00:00.000+0000
+    comment_body: Synthetic engineer note about the workspace limit.
+    is_internal: True
+  [1]:
+    comment_id: a0000000000001AAA
+    created_by_name: Support Agent API User
+    created_ts: 2026-12-15T09:20:02.000+0000
+    comment_body: Synthetic brief zulu yankee xray whiskey victor uniform tango sierra romeo quebec papa oscar.
+    is_internal: True
+EOF
 
-printf 'written: 2026-12-17T10:00:00Z\n- finding one\n' > "$case_dir/findings-pre-brief.md"
-echo "== phase 2: findings-pre-brief.md with written: on line 1"
-check "Read brief-<case>.md after findings" 0 "$(read_in "$root" "$case_dir/brief-01234567.md")"
-check "Bash cat of brief-<case>.md after findings" 0 "$(bash_in "$root" "cat $case_dir/brief-01234567.md")"
-check "Grep path names a brief after findings" 0 "$(grep_in "$root" "$case_dir/brief.md")"
+# new_case NAME: a fresh evidence dir with a plan, a sealed brief and the comments file.
+new_case() {
+  local d="$root/investigations/$1/$CASE"
+  mkdir -p "$d"
+  /usr/bin/python3 -I "$HELPER" targets --evidence-dir "$d" --own "$CASE" >/dev/null
+  /usr/bin/python3 -I "$HELPER" fetch --case "$CASE" --label linked --evidence-dir "$d" --page "$pages/page-1.txt" >/dev/null
+  /usr/bin/python3 -I "$HELPER" comments --case "$CASE" --evidence-dir "$d" --page "$pages/page-1.txt" >/dev/null
+  echo "$d"
+}
+FINDINGS=$'written: 2026-12-17T10:00:00Z\n- Finding one, from my own synthetic evidence about the limit.\n'
 
-printf -- '- finding one\nwritten: 2026-12-17T10:00:00Z\n' > "$case_dir/findings-pre-brief.md"
-echo "== phase 3: written: on line 2, not line 1"
-check "Read brief-<case>.md when written: is not on line 1" 2 "$(read_in "$root" "$case_dir/brief-01234567.md")"
+D=$(new_case main)
+B="$D/.brief/brief-$CASE.sealed"
 
-printf 'written: 17 Dec 2026\n' > "$case_dir/findings-pre-brief.md"
-echo "== phase 4: written: without a UTC stamp"
-check "Read brief-<case>.md with a non-UTC written: line" 2 "$(read_in "$root" "$case_dir/brief-01234567.md")"
+echo "== G1: directory rule and seal, before the stamp"
+[[ -f "$B" ]] && ok "fetch sealed the brief under .brief/" || bad "no sealed brief"
+want "recursive grep of the evidence dir finds no brief text (sealed)" 1 grep -rq "zulu yankee" "$D"
+want "comments file has no brief text" 1 grep -q "zulu yankee" "$D/comments-$CASE.md"
+want "comments file keeps the other comments" 0 grep -q "Synthetic engineer note" "$D/comments-$CASE.md"
+pre "Read of the sealed brief" 2 "$(read_in / "$B")"
+pre "Grep path under .brief" 2 "$(tool Grep / "$(jq -cn --arg p "$D/.brief" '{pattern:"x", path:$p}')")"
+pre "Glob pattern under .brief" 2 "$(tool Glob / "$(jq -cn --arg p "$D/.brief/*" '{pattern:$p}')")"
+pre "Edit under .brief" 2 "$(tool Edit / "$(jq -cn --arg p "$B" '{file_path:$p, old_string:"a", new_string:"b"}')")"
+pre "Write under .brief" 2 "$(tool Write / "$(jq -cn --arg p "$D/.brief/planted.sealed" '{file_path:$p, content:"x"}')")"
+pre "Bash cat of the brief" 2 "$(bash_in / "cat $B")"
+pre "Bash copy under another name" 2 "$(bash_in / "cp $B $D/notes.md")"
+pre "Bash symlink to the brief" 2 "$(bash_in / "ln -s $B $root/link.md")"
+pre "Bash glob .brief*" 2 "$(bash_in / "cat $D/.brief*/*")"
+pre "Bash name split by empty quotes" 2 "$(bash_in / "cat $D/.br\"\"ief/brief-$CASE.sealed")"
+pre "Bash relative path with the case dir as cwd" 2 "$(bash_in "$D" "cat .brief/brief-$CASE.sealed")"
+pre "Bash helper call that also names .brief" 2 "$(bash_in / "python3 -I $HELPER check $D; ls $D/.brief")"
+pre "Bash helper open (no .brief mention)" 0 "$(bash_in / "python3 -I $HELPER open --case $CASE --evidence-dir $D")"
+pre "Bash helper check" 0 "$(bash_in / "python3 -I $HELPER check $D")"
+pre "Bash python -c import brief_fetch" 2 "$(bash_in / "cd $BRIEF_LIB_DIR && python3 -c 'import brief_fetch'")"
+pre "Bash names brief_seal" 2 "$(bash_in / "python3 -c 'import brief_seal'")"
+pre "Bash names the hook key" 2 "$(bash_in / "cat ~/.claude/state/brief-hook.key")"
+pre "Read of the stamp file" 2 "$(read_in / "$D/.brief-stamp.json")"
+pre "Bash append to the audit log" 2 "$(bash_in / "echo x >> $D/.brief-audit.jsonl")"
+pre "Write of the audit log" 2 "$(tool Write / "$(jq -cn --arg p "$D/.brief-audit.jsonl" '{file_path:$p, content:"x"}')")"
+pre "Read of the audit log is allowed" 0 "$(read_in / "$D/.brief-audit.jsonl")"
+pre "Bash names the arm records" 2 "$(bash_in / "ls ~/.claude/state/brief-armed")"
+pre "Read findings-pre-brief.md" 0 "$(read_in / "$D/findings-pre-brief.md")"
+pre "Read comments-<case>.md" 0 "$(read_in / "$D/comments-$CASE.md")"
+pre "Read a .briefing.md file (not the directory)" 0 "$(read_in / "$D/.briefing.md")"
+pre "Bash word brief in plain text" 0 "$(bash_in / "echo 'brief summary' > $root/note.txt")"
+pre "Bash with no brief mention" 0 "$(bash_in / "ls $D")"
+pre "Input that is not JSON but mentions a brief" 2 "not json .brief"
+pre "Read with the directory in upper case (.BRIEF)" 2 "$(read_in / "$D/.BRIEF/brief-$CASE.sealed")"
+pre "Bash glob .bri*/ over the directory" 2 "$(bash_in "$D" "cat ./.bri*/brief-$CASE.sealed")"
+pre "Bash glob .[b]rief" 2 "$(bash_in / "cat $D/.[b]rief/brief-$CASE.sealed")"
+pre "Bash name built at run time (.b\${X})" 2 "$(bash_in / "X=rief; cat $D/.b\${X}/brief-$CASE.sealed")"
+pre "Bash glob on the key name" 2 "$(bash_in / "cat ~/.claude/state/brief-hook.k*")"
+pre "Bash glob on the stamp name" 2 "$(bash_in / "cp $D/.brief-stam?.json /tmp/x")"
+pre "MultiEdit under .brief" 2 "$(tool MultiEdit / "$(jq -cn --arg p "$B" '{file_path:$p, edits:[]}')")"
+pre "Bash read-only tail of the audit log" 0 "$(bash_in / "tail -3 $D/.brief-audit.jsonl")"
+pre "Bash grep for brief_fetch in a notes file (not a helper call)" 0 "$(bash_in / "grep -n brief_fetch $root/notes.md")"
+pre "Bash git add of brief_fetch.py (not a helper call)" 0 "$(bash_in / "git -C $root add skill/scripts/brief_fetch.py")"
+pre "Bash commit message that mentions .brief as a word" 0 "$(bash_in "$root" "git commit -m 'seal the brief in .brief'")"
+pre "Bash glob * in an evidence dir (does not reach dot names)" 0 "$(bash_in / "ls $D/*")"
+pre "Grep glob *.brief with cwd / (no crash)" 0 "$(tool Grep / '{"pattern":"x","glob":"*.brief"}')"
+pre "Bash python helper with an extra wrapper form" 2 "$(bash_in / "python3 - <<EOF
+import brief_fetch
+EOF")"
+want "helper open refused before the stamp" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$D"
+printf '%s' "$FINDINGS" > "$D/findings-pre-brief.md"
+pre "Read of the brief after findings written by Bash (no stamp)" 2 "$(read_in / "$B")"
+want "helper open refused after findings written by Bash" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$D"
+
+echo "== G4: comment tool and the fetch agent"
+CT=mcp__support-agent__list_support_case_comments
+CTI='{"case_number":"01990001","page_size":200}'
+pre "Comment tool, unarmed caller (other skills)" 0 "$(tool "$CT" / "$CTI" agent-other)"
+post "$(tool Skill / '{"skill":"investigate-support","args":"01990001"}' agent-author)"
+pre "Comment tool from the armed author" 2 "$(tool "$CT" / "$CTI" agent-author general-purpose)"
+pre "Comment tool from the poirot-brief-fetch agent" 0 "$(tool "$CT" / "$CTI" agent-fetch poirot-brief-fetch)"
+pre "Comment tool from another unarmed agent in the session" 0 "$(tool "$CT" / "$CTI" agent-other general-purpose)"
+post "$(bash_in / "python3 -I $HELPER targets --evidence-dir $D --own $CASE" agent-second)"
+pre "Comment tool from an agent armed by targets" 2 "$(tool "$CT" / "$CTI" agent-second)"
+post "$(jq -cn --arg s "$SID" --arg p "Run the fetch for case $CASE --evidence-dir $D" \
+  '{session_id:$s, tool_use_id:"toolu_agent", tool_name:"Agent", cwd:"/", tool_input:{subagent_type:"poirot-brief-fetch", prompt:$p},
+    tool_response:{content:[{type:"text", text:"brief present: yes | file: .brief/brief-01990001.sealed | comment: x | case: 01990001 | label: linked\ncomments: file comments-01990001.md | kept: 1 | brief comments removed: 1 | case: 01990001"}]}}')"
+want "fetch-return ok is in the audit log" 0 grep -q '"fetch-return".*"result": "ok"\|"result": "ok".*"fetch-return"' "$D/.brief-audit.jsonl"
+
+echo "== G2: harness stamp, then a clean run"
+write_post "$D" "$FINDINGS" toolu_write_1
+[[ -f "$D/.brief-stamp.json" ]] && ok "PostToolUse Write wrote the stamp" || bad "no stamp after the Write"
+pre "Read of the brief after the stamp" 0 "$(read_in / "$B")"
+text=$(open_post "$D")
+[[ "$text" == *"zulu yankee"* && "$text" =~ BRIEF-CANARY-[0-9a-f]{32} ]] && ok "helper open prints the brief and its canary" || bad "open did not print the brief"
+printf '# Final output\n\nOwn synthetic conclusion; the brief claim was checked against a synthetic query.\n' > "$D/final.md"
+check_case "clean synthetic run" PASS "$D"
+
+echo "== forged and leaked cases"
+F=$(new_case forged-stamp)
+write_post "$F" "$FINDINGS" toolu_write_2
+/usr/bin/python3 -I - "$F" <<'EOF'
+import json, sys, pathlib
+p = pathlib.Path(sys.argv[1]) / ".brief-stamp.json"
+s = json.loads(p.read_text()); s["stamped_at"] = "2026-12-01T00:00:00Z"; p.write_text(json.dumps(s))
+EOF
+want "helper open refused with an edited stamp" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$F"
+pre "Read of the brief with an edited stamp" 2 "$(read_in / "$F/.brief/brief-$CASE.sealed")"
+check_case "forged stamp (edited field, old HMAC)" FAIL "$F"
+
+K=$(new_case own-key)
+printf '%s' "$FINDINGS" > "$K/findings-pre-brief.md"
+mkdir -p "$root/fake-state"
+BRIEF_GUARD_STATE_DIR="$root/fake-state" BRIEF_LIB_DIR="$BRIEF_LIB_DIR" /usr/bin/python3 -I - "$K" <<'EOF'
+import os, sys
+sys.path.insert(0, os.environ["BRIEF_LIB_DIR"])
+import brief_seal as s
+k = s.load_key(); d = __import__("pathlib").Path(sys.argv[1])
+s.write_stamp(d, s.make_stamp(k, d, tool_use_id="forged", tool="Write", agent_id="main"))
+EOF
+want "helper open with the author's own key cannot unseal" 1 env BRIEF_GUARD_STATE_DIR="$root/fake-state" /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$K"
+check_case "stamp forged with another key" FAIL "$K"
+
+E=$(new_case bash-edit)
+write_post "$E" "$FINDINGS" toolu_write_3
+open_post "$E" >/dev/null
+printf -- '- line added by Bash after the open\n' >> "$E/findings-pre-brief.md"
+check_case "findings edited outside Write/Edit after the open" FAIL "$E"
+
+P=$(new_case post-edit)
+write_post "$P" "$FINDINGS" toolu_write_4
+open_post "$P" >/dev/null
+write_post "$P" "${FINDINGS}- Added after the brief, own words.\n" toolu_write_5
+want "post-brief edit is in the audit log" 0 grep -q 'post-brief edit' "$P/.brief-audit.jsonl"
+check_case "post-brief edit through Write (allowed, reported)" PASS "$P"
+
+C=$(new_case canary-findings)
+write_post "$C" "$FINDINGS" toolu_write_6
+leak=$(open_post "$C")
+write_post "$C" "${FINDINGS}${leak}" toolu_write_7
+check_case "canary leaked into the findings" FAIL "$C"
+
+O=$(new_case canary-output)
+write_post "$O" "$FINDINGS" toolu_write_8
+leak=$(open_post "$O")
+printf '# Final output\n\n%s\n' "$leak" > "$root/final-output.md"
+check_case "canary leaked into the final output" FAIL "$O" --output "$root/final-output.md"
+
+A=$(new_case audit-cut)
+write_post "$A" "$FINDINGS" toolu_write_9
+open_post "$A" >/dev/null
+/usr/bin/python3 -I - "$A" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / ".brief-audit.jsonl"
+lines = p.read_text().splitlines(); del lines[1]; p.write_text("\n".join(lines) + "\n")
+EOF
+check_case "audit log with a deleted line" FAIL "$A"
+
+N=$(new_case fetch-leak)
+post "$(jq -cn --arg s "$SID" --arg p "Run the fetch --evidence-dir $N" \
+  '{session_id:$s, tool_use_id:"toolu_agent2", tool_name:"Agent", cwd:"/", tool_input:{subagent_type:"poirot-brief-fetch", prompt:$p},
+    tool_response:{content:[{type:"text", text:"brief present: yes | file: x | case: 01990001 | label: linked\nThe brief says: zulu yankee xray"}]}}')"
+check_case "fetch subagent returned brief text" FAIL "$N"
+
+M=$(new_case fetch-suffix)
+post "$(jq -cn --arg s "$SID" --arg p "Run the fetch --evidence-dir $M" \
+  '{session_id:$s, tool_use_id:"toolu_agent3", tool_name:"Agent", cwd:"/", tool_input:{subagent_type:"poirot-brief-fetch", prompt:$p},
+    tool_response:{content:[{type:"text", text:"brief present: yes | file: .brief/brief-01990001.sealed | comment: x | case: 01990001 | label: linked | The brief says zulu"}]}}')"
+check_case "fetch subagent added text after a helper line" FAIL "$M"
+
+Z=$(new_case stub-findings)
+write_post "$Z" $'- stub\n' toolu_write_10
+want "helper open refused on a stub findings file" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$Z"
+pre "Read of the brief with a stub findings file" 2 "$(read_in / "$Z/.brief/brief-$CASE.sealed")"
+
+X=$(new_case stamp-copy)
+printf '%s' "$FINDINGS" > "$X/findings-pre-brief.md"
+cp "$D/.brief-stamp.json" "$X/.brief-stamp.json"
+printf '%s' "$FINDINGS" > "$X/findings-pre-brief.md"
+want "helper open refused with a stamp copied from another evidence dir" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$X"
+
+T=$(new_case audit-tail)
+write_post "$T" "$FINDINGS" toolu_write_11
+open_post "$T" >/dev/null
+/usr/bin/python3 -I - "$T" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / ".brief-audit.jsonl"
+lines = p.read_text().splitlines(); p.write_text("\n".join(lines[:-2]) + "\n")
+EOF
+check_case "audit log cut at the end (open lines dropped)" FAIL "$T"
+
+R=$(new_case canary-notes)
+write_post "$R" "$FINDINGS" toolu_write_12
+leak=$(open_post "$R")
+mkdir -p "$R/sub"; printf '%s\n' "$leak" > "$R/sub/notes.txt"
+check_case "canary leaked into a nested notes file" FAIL "$R"
+
+echo "== wiring: the deployed settings register both hooks with the documented matchers"
+S="${SETTINGS:-$HOME/.claude/settings.json}"
+want "PreToolUse block-brief-order.sh with the full matcher" 0 jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | endswith("block-brief-order.sh")) | .matcher] | index("Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit|Bash|mcp__support-agent__list_support_case_comments") != null' "$S"
+want "PostToolUse brief-guard-post.sh with the full matcher" 0 jq -e '[.hooks.PostToolUse[] | select(.hooks[].command | endswith("brief-guard-post.sh")) | .matcher] | index("Write|Edit|MultiEdit|Skill|Bash|Agent|Task") != null' "$S"
 
 echo
 echo "$pass passed, $fail failed"
