@@ -216,7 +216,9 @@ CT=mcp__support-agent__list_support_case_comments
 CTI='{"case_number":"01990001","page_size":200}'
 pre "Comment tool, unarmed caller (other skills)" 0 "$(tool "$CT" / "$CTI" agent-other)"
 post "$(tool Skill / '{"skill":"investigate-support","args":"01990001"}' agent-author)"
-pre "Comment tool from the armed author" 2 "$(tool "$CT" / "$CTI" agent-author general-purpose)"
+pre "Comment tool after a bare Skill call (default path, no opt-in; T-1096)" 0 "$(tool "$CT" / "$CTI" agent-author general-purpose)"
+post "$(bash_in / "python3 -I $HELPER targets --evidence-dir $D --own $CASE" agent-author)"
+pre "Comment tool from the author armed by targets (opt-in path)" 2 "$(tool "$CT" / "$CTI" agent-author general-purpose)"
 pre "Comment tool from the poirot-brief-fetch agent" 0 "$(tool "$CT" / "$CTI" agent-fetch poirot-brief-fetch)"
 pre "Comment tool from another unarmed agent in the session" 0 "$(tool "$CT" / "$CTI" agent-other general-purpose)"
 post "$(bash_in / "python3 -I $HELPER targets --evidence-dir $D --own $CASE" agent-second)"

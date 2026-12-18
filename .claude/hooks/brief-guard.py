@@ -325,14 +325,6 @@ def caller(data: dict) -> tuple[str, str | None, str]:
     return str(data.get("session_id") or ""), data.get("agent_id"), str(data.get("agent_type") or "")
 
 
-def skill_name(tool_input: dict) -> str:
-    for key in ("skill", "command", "name"):
-        value = tool_input.get(key)
-        if isinstance(value, str) and value.split():
-            return value.split()[0].lstrip("/").split(":")[-1].casefold()
-    return ""
-
-
 def audit(lib, key, evidence_dir: Path, actor: str, event: str, **fields) -> None:
     """Log to an evidence directory only. A failed write never decides the call."""
     if not lib.is_evidence_dir(evidence_dir):
@@ -472,8 +464,8 @@ def post(data: dict) -> None:
         if (path.name in lib.FINDINGS_NAMES and path.parent.is_dir() and not path.is_symlink()
                 and lib.findings_path(path.parent).name == path.name):
             stamp_findings(lib, key, path.parent, tool, data, fields)
-    elif tool == "Skill" and skill_name(tool_input) == lib.SKILL_NAME:
-        lib.arm(key, session_id, agent_id, None)
+    # A Skill call no longer arms the author: the auto brief is opt-in (T-1096), and the default path
+    # reads comments with tool S2. The opt-in path arms at `targets`, before any comment read.
     elif tool == "Bash":
         command = str(tool_input.get("command") or "")
         for segment in _SEGMENT_SPLIT.split(command):
