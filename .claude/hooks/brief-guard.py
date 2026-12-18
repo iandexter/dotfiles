@@ -15,6 +15,8 @@ Names are matched case-insensitively (APFS) and against glob patterns, so `.BRIE
 `brief-hook.k?` count. In Bash, a glob form counts only in a word the shell would expand (T-1074):
 quoted text, heredoc bodies, here-strings and comments are text, unless the command re-parses them.
 Names built at run time ($VAR, $(...), $'\\x..') are refused next to a `.b` name.
+The Genie One record is sealed beside the brief by genie_record.py (T-1076), so the `.brief/` rule and
+the helper call-form rule cover it too.
 These are string rules on tool input: a same-user process can still read the key (see SKILL.md step 8).
 Personal: the share manifest omits it. SSOT: ~/etc/dotfiles/.claude/hooks/ ; deployed by claude-build.
 """
@@ -40,10 +42,15 @@ _GLOB = re.compile(r"[*?[]")
 _DYNAMIC = re.compile(r"\$|\\|`")
 _SEGMENT_SPLIT = re.compile(r"\|\||&&|[;|&\n]")
 _PY_FIRST = re.compile(r"^\s*(?:\S*/)?(?:python[0-9.]*|pypy[0-9.]*|env|uv|pyenv)(?:\s|$)")
-_IMPORT = re.compile(r"(?:import|from)\s+brief_(?:seal|fetch)\b|brief_(?:seal|fetch)\s+import|"
-                     r"-m\s+brief_(?:seal|fetch)\b|runpy|import_module")
+_IMPORT = re.compile(r"(?:import|from)\s+(?:brief_(?:seal|fetch)|genie_record)\b|"
+                     r"(?:brief_(?:seal|fetch)|genie_record)\s+import|"
+                     r"-m\s+(?:brief_(?:seal|fetch)|genie_record)\b|runpy|import_module")
 _HELPER_CALL = re.compile(
     r"^\s*(?:\S*/)?python3?(?:\.\d+)?\s+(?:-I\s+)?\S*/brief_fetch\.py\s+(targets|fetch|comments|open|check)(?:\s|$)")
+# The Genie record helper (T-1076): it seals the Genie One record beside the brief, under the same lock.
+_GENIE_CALL = re.compile(
+    r"^\s*(?:\S*/)?python3?(?:\.\d+)?\s+(?:-I\s+)?\S*/genie_record\.py\s+(seal|open|check)(?:\s|$)")
+_TASK_ARG = re.compile(r"--task[= ]\s*(T-\d+)")
 _EVIDENCE_ARG = re.compile(r"--evidence-dir[= ]\s*(\S+)")
 _CASE_ARG = re.compile(r"--case[= ]\s*(\d{8})")
 _REASON = r"[^|\n]+"
@@ -399,11 +406,15 @@ def read_only_bash(tool: str, plain: str) -> bool:
 def helper_rules(plain: str) -> None:
     for segment in _SEGMENT_SPLIT.split(plain):
         low = segment.casefold()
-        if "brief_seal" not in low and "brief_fetch" not in low:
+        genie = "genie_record" in low
+        if "brief_seal" not in low and "brief_fetch" not in low and not genie:
             continue
         if _IMPORT.search(segment):
-            block("brief_seal and brief_fetch are not imported by hand. Run brief_fetch.py with a subcommand.")
-        if _PY_FIRST.match(segment) and not _HELPER_CALL.match(segment):
+            block("brief_seal, brief_fetch and genie_record are not imported by hand. Run the helper with a "
+                  "subcommand.")
+        if genie and _PY_FIRST.match(segment) and not _GENIE_CALL.match(segment):
+            block("Run genie_record.py only as `python -I <path>/genie_record.py <subcommand> ...`.")
+        if not genie and _PY_FIRST.match(segment) and not _HELPER_CALL.match(segment):
             block("Run brief_fetch.py only as `python -I <path>/brief_fetch.py <subcommand> ...`.")
 
 
@@ -465,6 +476,10 @@ def post(data: dict) -> None:
         for segment in _SEGMENT_SPLIT.split(command):
             match = _HELPER_CALL.match(segment)
             directory = _EVIDENCE_ARG.search(segment)
+            genie = _GENIE_CALL.match(segment)
+            if genie and directory and genie.group(1) == "open":
+                record_open_cmd(lib, key, data, segment, directory.group(1), fields)
+                continue
             if not match or not directory:
                 continue
             evidence_dir = Path(resolve(unquote(directory.group(1)), str(data.get("cwd") or "/")))
@@ -479,6 +494,16 @@ def post(data: dict) -> None:
                       result="read" if str(stdout).strip() else "empty", **fields)
     elif tool in ("Agent", "Task") and tool_input.get("subagent_type") == lib.FETCH_AGENT:
         check_fetch_return(lib, key, data, tool_input, fields)
+
+
+def record_open_cmd(lib, key, data: dict, segment: str, directory: str, fields: dict) -> None:
+    """Harness-side line for a Genie record open, next to the helper's own `open` line (T-1076)."""
+    evidence_dir = Path(resolve(unquote(directory), str(data.get("cwd") or "/")))
+    task = _TASK_ARG.search(segment)
+    response = data.get("tool_response")
+    stdout = response.get("stdout", "") if isinstance(response, dict) else str(response or "")
+    audit(lib, key, evidence_dir, "hook-post", "genie-open-cmd", task=task.group(1) if task else "-",
+          result="read" if str(stdout).strip() else "empty", **fields)
 
 
 def stamp_findings(lib, key, evidence_dir: Path, tool: str, data: dict, fields: dict) -> None:

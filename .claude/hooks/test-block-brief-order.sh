@@ -235,6 +235,81 @@ text=$(open_post "$D")
 printf '# Final output\n\nOwn synthetic conclusion; the brief claim was checked against a synthetic query.\n' > "$D/final.md"
 check_case "clean synthetic run" PASS "$D"
 
+echo "== T-1076: Genie record sealed beside the brief, memory write check"
+GH="$BRIEF_LIB_DIR/genie_record.py"
+REC="$root/records"
+mkdir -p "$REC" "$root/gtmp"
+# genie_raw FILE VARIANT: a synthetic raw Genie record; VARIANT proposal adds a memory save proposal.
+genie_raw() {
+  /usr/bin/python3 -I - "$1" "$2" <<'EOF'
+import json, sys
+text = "Synthetic Genie answer: kiwi kakapo tuatara checker fails closed."
+if sys.argv[2] == "proposal":
+    text += "\n\n**Memory**\n- One save *proposal*, below. Nothing is saved unless you confirm."
+final = json.dumps({"content": [{"type": "text", "text": text}], "structuredContent": {"final_answer": text}})
+open(sys.argv[1], "w").write("\n".join([
+    "## Call 1", "", "### ask | 2026-12-18T09:32:49.648Z", "", "Investigate BL-00001.", "Do not use prior chats.", "",
+    "### poll 1 | 2026-12-18T09:33:24.268Z | status: in_progress", '{"status": "in_progress"}', "",
+    "### final | 2026-12-18T09:39:35.032Z | status: COMPLETED", final, "", "### end | 2026-12-18T09:39:36Z", ""]))
+EOF
+}
+gseal() {  # gseal DIR TASK: seal the raw record of TASK into DIR
+  /usr/bin/python3 -I "$GH" seal --task "$2" --evidence-dir "$1" --raw "$root/gtmp/$2.md" --record "$REC/$2-genie.md"
+}
+G=$(new_case genie)
+SG="$G/.brief/genie-T-9001.sealed"
+genie_raw "$root/gtmp/T-9001.md" clean
+want "genie seal of a clean record exits 0" 0 gseal "$G" T-9001
+[[ -f "$SG" ]] && ok "genie record sealed under the case brief directory" || bad "no sealed genie record"
+[[ ! -e "$root/gtmp/T-9001.md" ]] && ok "raw genie record deleted after the seal" || bad "raw genie record left behind"
+want "recursive grep of the whole tree finds no Genie answer text" 1 grep -rq "kakapo" "$root"
+want "the stub keeps the final header for the sidecar" 0 grep -q '^### final | 2026-12-18T09:39:35.032Z | status: COMPLETED$' "$REC/T-9001-genie.md"
+pre "Read of the stub record is allowed (no answer in it)" 0 "$(read_in / "$REC/T-9001-genie.md")"
+pre "Read of the sealed genie record" 2 "$(read_in / "$SG")"
+pre "Grep path under the case brief directory (genie)" 2 "$(tool Grep / "$(jq -cn --arg p "$G/.brief" '{pattern:"kakapo", path:$p}')")"
+pre "Glob naming the genie record" 2 "$(tool Glob / "$(jq -cn --arg p "$G/.brief/genie-*" '{pattern:$p}')")"
+pre "Bash cat of the genie record" 2 "$(bash_in / "cat $SG")"
+pre "Bash genie name split by empty quotes" 2 "$(bash_in / "cat $G/.br\"\"ief/gen''ie-T-9001.sealed")"
+pre "Bash glob naming the genie record (.bri*/genie-*)" 2 "$(bash_in / "cat $G/.bri*/genie-*")"
+pre "Bash glob .[b]rief on the genie record" 2 "$(bash_in / "head $G/.[b]rief/genie-T-9001.sealed")"
+pre "Bash copy of the genie record" 2 "$(bash_in / "cp $SG $root/copy.md")"
+pre "Bash symlink to the genie record" 2 "$(bash_in / "ln -s $SG $root/genie-link.md")"
+pre "Bash symlink to the brief directory" 2 "$(bash_in / "ln -s $G/.brief $root/dir-link")"
+pre "Bash relative genie path with the case dir as cwd" 2 "$(bash_in "$G" "less .brief/genie-T-9001.sealed")"
+pre "Bash python -c import genie_record" 2 "$(bash_in / "cd $BRIEF_LIB_DIR && python3 -c 'import genie_record'")"
+pre "Bash genie helper under env (wrong call form)" 2 "$(bash_in / "env python3 $GH open --task T-9001 --evidence-dir $G")"
+pre "Bash genie helper from a python heredoc" 2 "$(bash_in / "python3 - <<EOF
+import genie_record
+EOF")"
+pre "Bash genie helper open (call form ok)" 0 "$(bash_in / "python3 -I $GH open --task T-9001 --evidence-dir $G")"
+want "genie open refused before the stamp" 1 /usr/bin/python3 -I "$GH" open --task T-9001 --evidence-dir "$G"
+cp -R "$G" "$root/case-copy"
+want "a whole-directory copy holds no plain Genie text (sealed)" 1 grep -rq "kakapo" "$root/case-copy"
+command rm -r "$root/case-copy"
+write_post "$G" "$FINDINGS" toolu_write_g1
+pre "Read of the genie record after the stamp" 0 "$(read_in / "$SG")"
+gtext=$(/usr/bin/python3 -I "$GH" open --task T-9001 --evidence-dir "$G" 2>/dev/null)
+post "$(jq -cn --arg s "$SID" --arg m "python3 -I $GH open --task T-9001 --evidence-dir $G" --arg o "$gtext" \
+  '{session_id:$s, tool_use_id:"toolu_gopen", tool_name:"Bash", cwd:"/", tool_input:{command:$m}, tool_response:{stdout:$o, stderr:""}}')"
+[[ "$gtext" == *"kakapo"* ]] && ok "genie open prints the record after the stamp" || bad "genie open did not print the record"
+want "genie-open-cmd is in the audit log" 0 grep -q 'genie-open-cmd' "$G/.brief-audit.jsonl"
+want "genie check PASS for a clean record" 0 /usr/bin/python3 -I "$GH" check --task T-9001 --evidence-dir "$G"
+check_case "brief check with a genie open after the stamp" PASS "$G"
+write_post "$G" "${FINDINGS}- Added after reading Genie, own words.\n" toolu_write_g2
+want "a draft edit after the genie open is logged as a post-brief edit" 0 grep -q 'post-brief edit' "$G/.brief-audit.jsonl"
+G2=$(new_case genie-memory)
+genie_raw "$root/gtmp/T-9002.md" proposal
+want "genie seal with a memory save proposal exits 3 (fail closed)" 3 gseal "$G2" T-9002
+want "genie check FAIL on the memory write-class finding" 1 /usr/bin/python3 -I "$GH" check --task T-9002 --evidence-dir "$G2"
+want "the stub records the memory write check FAIL" 0 grep -q '^memory write check: FAIL' "$REC/T-9002-genie.md"
+write_post "$G2" "$FINDINGS" toolu_write_g3
+gtext=$(/usr/bin/python3 -I "$GH" open --task T-9002 --evidence-dir "$G2" 2>/dev/null)
+[[ "$gtext" == *"kakapo"* && "$gtext" != *"save *proposal*"* && "$gtext" != *"Nothing is saved"* ]] \
+  && ok "opened record keeps the answer, the save proposal is stripped" || bad "save proposal not stripped"
+genie_raw "$G2/raw-in-case.md" clean
+want "genie seal refuses a raw file inside the case directory" 1 /usr/bin/python3 -I "$GH" seal --task T-9003 --evidence-dir "$G2" --raw "$G2/raw-in-case.md" --record "$REC/T-9003-genie.md"
+command rm "$G2/raw-in-case.md"
+
 echo "== forged and leaked cases"
 F=$(new_case forged-stamp)
 write_post "$F" "$FINDINGS" toolu_write_2

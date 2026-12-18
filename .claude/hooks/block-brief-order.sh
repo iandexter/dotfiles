@@ -6,6 +6,8 @@
 #     for that evidence directory is valid (the brief itself is also sealed at rest).
 # G2: blocks any call that names the hook key, the stamp or the arm records, and any write
 #     to the audit log; brief_fetch.py runs only as `python -I .../brief_fetch.py <sub>`.
+#     genie_record.py (T-1076) runs only as `python -I .../genie_record.py <sub>`; it seals the Genie
+#     One record under `.brief/`, so G1 covers that record too.
 # G4: denies the comment list to an armed Poirot author outside the poirot-brief-fetch agent.
 # The rules live in brief-guard.py; this wrapper is the fast path. A crash fails closed.
 # Personal: the share manifest omits it.
@@ -17,7 +19,7 @@ input=$(cat)
 # because APFS resolves `.BRIEF` to `.brief`.
 shopt -s nocasematch
 case "$input" in
-  *brief*|*list_support_case_comments*) ;;
+  *brief*|*genie_record*|*list_support_case_comments*) ;;
   *) exit 0 ;;
 esac
 
