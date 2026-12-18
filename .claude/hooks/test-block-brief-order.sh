@@ -420,10 +420,53 @@ leak=$(open_post "$R")
 mkdir -p "$R/sub"; printf '%s\n' "$leak" > "$R/sub/notes.txt"
 check_case "canary leaked into a nested notes file" FAIL "$R"
 
+echo "== T-1084: a background fetch is checked at its SubagentHandback, not at the launch notice"
+# launch_post DIR AGENT_ID: a background Agent call for the fetch agent succeeds with the launch notice
+# (the toolUseResult shape of the Arca transcripts, 17-18 Dec 2026).
+launch_post() {
+  post "$(jq -cn --arg s "$SID" --arg p "Run the fetch for case $CASE --evidence-dir $1" --arg a "$2" \
+    '{session_id:$s, tool_use_id:"toolu_launch", tool_name:"Agent", cwd:"/", agent_id:"agent-author", agent_type:"general-purpose",
+      tool_input:{subagent_type:"poirot-brief-fetch", prompt:$p, run_in_background:true},
+      tool_response:{isAsync:true, status:"async_launched", agentId:$a, description:"brief fetch", outputFile:"/tmp/x.output", canReadOutputFile:true}}')"
+}
+# handback_json AGENT_ID AGENT_TYPE MESSAGE: the PostToolUse input of the subagent's own SubagentHandback.
+handback_json() {
+  jq -cn --arg s "$SID" --arg a "$1" --arg y "$2" --arg m "$3" \
+    '{session_id:$s, tool_use_id:"toolu_handback", tool_name:"SubagentHandback", cwd:"/", agent_id:$a, agent_type:$y,
+      tool_input:{message:$m}, tool_response:{message:$m, success:true}}'
+}
+CLEAN_RETURN=$'brief present: yes | file: .brief/brief-01990001.sealed | comment: 2026-12-15T09:20:02.000+0000 | case: 01990001 | label: linked\ncomments: file comments-01990001.md | kept: 1 | brief comments removed: 1 | case: 01990001'
+H1=$(new_case handback-clean)
+launch_post "$H1" afetch01
+want "launch notice logged as fetch-launch" 0 grep -q '"event": "fetch-launch"' "$H1/.brief-audit.jsonl"
+want "launch notice not logged as a fetch return" 1 grep -q '"event": "fetch-return"' "$H1/.brief-audit.jsonl"
+check_case "launched fetch with no handback yet" FAIL "$H1"
+post "$(handback_json afetch01 poirot-brief-fetch "$CLEAN_RETURN")"
+want "clean handback logged as fetch-return ok, kind handback" 0 grep -q '"event": "fetch-return".*"kind": "handback".*"result": "ok"\|"kind": "handback".*"event": "fetch-return".*"result": "ok"' "$H1/.brief-audit.jsonl"
+check_case "clean handback after the launch" PASS "$H1"
+H2=$(new_case handback-prose)
+launch_post "$H2" afetch02
+post "$(handback_json afetch02 poirot-brief-fetch "${CLEAN_RETURN}"$'\nThe brief says: zulu yankee xray')"
+want "the audit line keeps the shape, not the text" 1 grep -q 'zulu' "$H2/.brief-audit.jsonl"
+check_case "handback with extra prose after the helper lines" FAIL "$H2"
+H3=$(new_case handback-other-type)
+launch_post "$H3" afetch03
+post "$(handback_json afetch03 general-purpose "${CLEAN_RETURN}")"
+want "handback from another agent type is not logged" 1 grep -q '"event": "fetch-return"' "$H3/.brief-audit.jsonl"
+check_case "launch whose only handback came from another agent type" FAIL "$H3"
+hb=$(handback_json afetch99 poirot-brief-fetch "${CLEAN_RETURN}")
+want "handback with no launch record exits 0 (PostToolUse never blocks)" 0 bash -c 'printf "%s" "$1" | bash "$2"' _ "$hb" "$POST"
+H4=$(new_case foreground-fetch)
+post "$(jq -cn --arg s "$SID" --arg p "Run the fetch --evidence-dir $H4" --arg t "$CLEAN_RETURN" \
+  '{session_id:$s, tool_use_id:"toolu_fg", tool_name:"Agent", cwd:"/", tool_input:{subagent_type:"poirot-brief-fetch", prompt:$p},
+    tool_response:{status:"completed", content:[{type:"text", text:$t}]}}')"
+want "foreground result logged with kind agent-result" 0 grep -q '"kind": "agent-result"' "$H4/.brief-audit.jsonl"
+check_case "foreground fetch with helper lines only" PASS "$H4"
+
 echo "== wiring: the deployed settings register both hooks with the documented matchers"
 S="${SETTINGS:-$HOME/.claude/settings.json}"
 want "PreToolUse block-brief-order.sh with the full matcher" 0 jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | endswith("block-brief-order.sh")) | .matcher] | index("Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit|Bash|mcp__support-agent__list_support_case_comments") != null' "$S"
-want "PostToolUse brief-guard-post.sh with the full matcher" 0 jq -e '[.hooks.PostToolUse[] | select(.hooks[].command | endswith("brief-guard-post.sh")) | .matcher] | index("Write|Edit|MultiEdit|Skill|Bash|Agent|Task") != null' "$S"
+want "PostToolUse brief-guard-post.sh with the full matcher" 0 jq -e '[.hooks.PostToolUse[] | select(.hooks[].command | endswith("brief-guard-post.sh")) | .matcher] | index("Write|Edit|MultiEdit|Skill|Bash|Agent|Task|SubagentHandback") != null' "$S"
 
 echo
 echo "$pass passed, $fail failed"

@@ -10,7 +10,8 @@ pre  : G1 directory rule for `.brief/`, protected guard files, the brief_fetch.p
        comment-tool rule. Exit 2 with one stderr line blocks the call.
 post : G2 stamp after a Write or Edit of the author draft (author-draft-pre-brief.md, or the legacy
        findings-pre-brief.md for one version), the open-cmd record, arming (G4), and
-       the fetch-subagent return check. Never blocks.
+       the fetch-subagent return check. A background fetch is checked at its SubagentHandback, inside
+       the subagent; its Agent launch notice is only logged (T-1084). Never blocks.
 Names are matched case-insensitively (APFS) and against glob patterns, so `.BRIEF`, `.bri*` and
 `brief-hook.k?` count. In Bash, a glob form counts only in a word the shell would expand (T-1074):
 quoted text, heredoc bodies, here-strings and comments are text, unless the command re-parses them.
@@ -38,6 +39,8 @@ BRIEF_DIR = ".brief"
 PROTECTED = ("brief-hook.key", ".brief-stamp.json", "brief-armed", ".brief-audit.head")
 AUDIT_NAME = ".brief-audit.jsonl"
 COMMENT_TOOL = "mcp__support-agent__list_support_case_comments"
+HANDBACK_TOOL = "SubagentHandback"
+LAUNCH_STATUS = "async_launched"
 _GLOB = re.compile(r"[*?[]")
 _DYNAMIC = re.compile(r"\$|\\|`")
 _SEGMENT_SPLIT = re.compile(r"\|\||&&|[;|&\n]")
@@ -494,6 +497,8 @@ def post(data: dict) -> None:
                       result="read" if str(stdout).strip() else "empty", **fields)
     elif tool in ("Agent", "Task") and tool_input.get("subagent_type") == lib.FETCH_AGENT:
         check_fetch_return(lib, key, data, tool_input, fields)
+    elif tool == HANDBACK_TOOL and agent_type == lib.FETCH_AGENT:
+        check_fetch_handback(lib, key, data, tool_input, fields)
 
 
 def record_open_cmd(lib, key, data: dict, segment: str, directory: str, fields: dict) -> None:
@@ -543,17 +548,82 @@ def response_text(response) -> str:
     return json.dumps(response)
 
 
-def check_fetch_return(lib, key, data: dict, tool_input: dict, fields: dict) -> None:
-    text = response_text(data.get("tool_response"))
-    bad = [line for line in text.splitlines() if line.strip() and not _HELPER_LINE.match(line.strip())]
-    result = "nonconforming" if bad else "ok"
-    cwd = str(data.get("cwd") or "/")
-    dirs = {resolve(unquote(m), cwd) for m in _EVIDENCE_ARG.findall(str(tool_input.get("prompt") or ""))}
-    for directory in dirs:
-        audit(lib, key, Path(directory), "hook-post", "fetch-return", result=result, lines=len(bad), **fields)
+def launched_agent(response) -> str | None:
+    """The agent id of a background subagent launch notice, or None when RESPONSE is a finished result.
+
+    Shape from the harness transcripts of 17-18 Dec 2026 (T-1080, T-1084): a dict with `isAsync` true,
+    `status` "async_launched" and `agentId`. That agent id is the `agent_id` of the subagent's own hooks.
+    """
+    if (isinstance(response, dict) and response.get("isAsync") is True
+            and response.get("status") == LAUNCH_STATUS and isinstance(response.get("agentId"), str)
+            and response["agentId"]):
+        return response["agentId"]
+    return None
+
+
+def return_shape(text: str) -> tuple[list[str], dict]:
+    """Split TEXT into its non-helper lines and the audit fields that describe its shape (no text)."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    bad = [line for line in lines if not _HELPER_LINE.match(line)]
+    kinds = ["brief" if line.startswith("brief present:") and line not in bad
+             else "comments" if line.startswith("comments:") and line not in bad else "other" for line in lines]
+    return bad, dict(result="nonconforming" if bad else "ok", lines=len(bad), total=len(lines),
+                     shape=",".join(kinds) or "empty")
+
+
+def warn_bad(lib, bad: list[str], what: str) -> None:
     if bad:
-        print(f"brief guard: the {lib.FETCH_AGENT} result has {len(bad)} line(s) that are not helper lines; "
+        print(f"brief guard: the {lib.FETCH_AGENT} {what} has {len(bad)} line(s) that are not helper lines; "
               "brief_fetch.py check will FAIL.", file=sys.stderr)
+
+
+def check_fetch_return(lib, key, data: dict, tool_input: dict, fields: dict) -> None:
+    """Log the Agent result of a fetch call. A background launch is bound to its evidence dirs (T-1084).
+
+    The launch notice is not the return, so it is logged as `fetch-launch`, and the launched agent id is
+    bound to the evidence directories with an arm record keyed by (session, that agent id). The fetch
+    agent's comment calls do not read arm records (comment_rule exempts it), so the record only tells
+    check_fetch_handback where to log. A finished (foreground) result is checked here, as before.
+    """
+    cwd = str(data.get("cwd") or "/")
+    dirs = sorted({resolve(unquote(m), cwd) for m in _EVIDENCE_ARG.findall(str(tool_input.get("prompt") or ""))})
+    response = data.get("tool_response")
+    agent = launched_agent(response)
+    if agent is not None:
+        session_id = caller(data)[0]
+        for directory in dirs:
+            if lib.is_evidence_dir(Path(directory)):
+                lib.arm(key, session_id, agent, Path(directory))
+            audit(lib, key, Path(directory), "hook-post", "fetch-launch", fetch_agent_id=agent, **fields)
+        return
+    bad, shape = return_shape(response_text(response))
+    for directory in dirs:
+        audit(lib, key, Path(directory), "hook-post", "fetch-return", kind="agent-result", **shape, **fields)
+    warn_bad(lib, bad, "result")
+
+
+def check_fetch_handback(lib, key, data: dict, tool_input: dict, fields: dict) -> None:
+    """Check the real return of a background fetch agent: its SubagentHandback message (T-1084).
+
+    PostToolUse fires for SubagentHandback inside the subagent, with that agent's agent_id and agent_type
+    (hook_success attachments in the 6 fetch transcripts of 17-18 Dec 2026). The evidence directories
+    come from the arm record written at launch. With no record, nothing can be logged; check then fails
+    the launch for want of a handback.
+    """
+    message = tool_input.get("message")
+    if not isinstance(message, str):
+        response = data.get("tool_response")
+        message = response.get("message") if isinstance(response, dict) else None
+    bad, shape = return_shape(message if isinstance(message, str) else "")
+    session_id, agent_id, _ = caller(data)
+    record = lib.read_arm(key, session_id, agent_id) if agent_id else None
+    dirs = list(record.get("evidence_dirs", [])) if record else []
+    for directory in dirs:
+        audit(lib, key, Path(directory), "hook-post", "fetch-return", kind="handback", **shape, **fields)
+    if not dirs:
+        print(f"brief guard: no launch record for {lib.FETCH_AGENT} agent {agent_id or '-'}; its handback "
+              "is not logged, so brief_fetch.py check will FAIL the launch.", file=sys.stderr)
+    warn_bad(lib, bad, "handback")
 
 
 def main(argv: list[str]) -> int:
