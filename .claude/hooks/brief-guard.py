@@ -12,7 +12,9 @@ post : G2 stamp after a Write or Edit of the author draft (author-draft-pre-brie
        findings-pre-brief.md for one version), the open-cmd record, arming (G4), and
        the fetch-subagent return check. Never blocks.
 Names are matched case-insensitively (APFS) and against glob patterns, so `.BRIEF`, `.bri*` and
-`brief-hook.k?` count. Names built at run time ($VAR, $(...), $'\\x..') are refused next to a `.b` name.
+`brief-hook.k?` count. In Bash, a glob form counts only in a word the shell would expand (T-1074):
+quoted text, heredoc bodies, here-strings and comments are text, unless the command re-parses them.
+Names built at run time ($VAR, $(...), $'\\x..') are refused next to a `.b` name.
 These are string rules on tool input: a same-user process can still read the key (see SKILL.md step 8).
 Personal: the share manifest omits it. SSOT: ~/etc/dotfiles/.claude/hooks/ ; deployed by claude-build.
 """
@@ -52,6 +54,15 @@ _HELPER_LINE = re.compile(
     r"|^comments: file comments-\d{8}\.md \| kept: \d+ \| brief comments removed: \d+ \| case: \d{8}$"
     rf"|^comments: none \| reason: {_REASON} \| case: \d{{8}}$")
 _READ_ONLY_VERBS = ("cat", "head", "tail", "less", "wc", "jq", "grep", "rg")
+# Commands that run their arguments or their stdin as shell, or match patterns themselves. Next to one
+# of these, quoted text can still become a glob, so the whole command keeps the full glob rule.
+_REPARSERS = frozenset((
+    "eval", "exec", "source", "trap", "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh",
+    "ssh", "scp", "rsync", "find", "fd", "xargs", "parallel", "tar", "bsdtar", "zip", "unzip", "cpio",
+    "compgen", "watch", "script", "su", "sudo", "doas", "osascript", "tmux", "screen", "expect", "at",
+    "batch", "busybox", "pwsh"))
+_WORD_BREAK = frozenset(" \t;|&()<>")
+_GLOB_ESCAPE = {"*": "[*]", "?": "[?]", "[": "[[]"}
 
 
 def block(reason: str) -> None:
@@ -74,8 +85,8 @@ def components(text: str) -> list[str]:
     return [c for c in text.replace("\\", "/").split("/") if c]
 
 
-def component_is(comp: str, name: str) -> bool:
-    """True when COMP is NAME ignoring case, or a shell glob that matches NAME.
+def component_is(comp: str, name: str, glob: bool = True) -> bool:
+    """True when COMP is NAME ignoring case, or (with GLOB) a shell glob that matches NAME.
 
     A shell glob reaches a dot name only when it starts with a dot, and a bare `*` would match every
     name, so a glob counts only with a literal start of NAME: `.b*` or `.[b]rief`, `brief-h*`.
@@ -83,8 +94,8 @@ def component_is(comp: str, name: str) -> bool:
     comp = comp.casefold()
     if comp == name:
         return True
-    match = _GLOB.search(comp)
-    if not match or " " in comp:
+    start = _first_glob(comp)
+    if not glob or start is None or " " in comp:
         return False
     try:
         if not fnmatch.fnmatchcase(name, comp):
@@ -92,18 +103,192 @@ def component_is(comp: str, name: str) -> bool:
     except re.error:
         # A bracket the shell would not read as a range (for example `[k-b]`) is not a glob of NAME.
         return False
-    prefix = comp[:match.start()]
+    prefix = comp[:start]
     return prefix.startswith(".") if name.startswith(".") else len(prefix) >= 2
 
 
-def names(text: str, name: str) -> bool:
+def _first_glob(comp: str) -> int | None:
+    """Index of the first glob character of COMP, skipping `[*]`, `[?]`, `[[]` (literal characters)."""
+    i = 0
+    while i < len(comp):
+        if comp.startswith(tuple(_GLOB_ESCAPE.values()), i):
+            i += 3
+        elif comp[i] in "*?[":
+            return i
+        else:
+            i += 1
+    return None
+
+
+def names(text: str, name: str, glob: bool = True) -> bool:
     """True when a path component of TEXT is NAME (see component_is)."""
-    return any(component_is(comp, name) for comp in components(text))
+    return any(component_is(comp, name, glob) for comp in components(text))
 
 
-def mentions(text: str, name: str) -> bool:
+def mentions(text: str, name: str, glob: bool = True) -> bool:
     """`names`, plus NAME anywhere inside the text (for names that only the guard uses)."""
-    return name in text.casefold() or names(text, name)
+    return name in text.casefold() or names(text, name, glob)
+
+
+def _heredoc_delimiter(command: str, i: int) -> tuple[str, bool, int]:
+    """Read the delimiter word after `<<` or `<<-` at I. Return (delimiter, quoted, next index)."""
+    n = len(command)
+    while i < n and command[i] in " \t":
+        i += 1
+    out, quoted = [], False
+    while i < n and command[i] not in _WORD_BREAK and command[i] != "\n":
+        c = command[i]
+        if c in "'\"":
+            end = command.find(c, i + 1)
+            if end < 0:
+                return "", True, n
+            out.append(command[i + 1:end])
+            quoted, i = True, end + 1
+        elif c == "\\" and i + 1 < n:
+            out.append(command[i + 1])
+            quoted, i = True, i + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), quoted, i
+
+
+def _skip_heredocs(command: str, i: int, pending: list) -> int | None:
+    """Skip the heredoc bodies that start at I. None when a body would run a command substitution."""
+    lines = command[i:].split("\n")
+    used = 0
+    for delimiter, strip_tabs, quoted in pending:
+        body = []
+        while used < len(lines):
+            line = lines[used]
+            used += 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            body.append(line)
+        text = "\n".join(body)
+        # An unquoted delimiter expands $(...) and backticks in the body; those run shell with globbing.
+        if not quoted and ("$(" in text or "`" in text):
+            return None
+    return i + len("\n".join(lines[:used])) + (1 if used < len(lines) else 0)
+
+
+def shell_glob_words(command: str) -> list[str] | None:
+    """The words of COMMAND that the shell expands as globs, as fnmatch patterns (T-1074).
+
+    Quoted characters stay literal (`*` becomes `[*]`). Quoted strings, heredoc bodies, here-strings
+    and comments are not pathname-expanded by the shell, so their text never forms a glob word. Return
+    None when the command holds a construct whose expansion the hook cannot read: an unquoted `$`,
+    a backtick, `$(...)` inside double quotes or an unquoted-delimiter heredoc, a word that names a
+    re-parsing command (_REPARSERS), or an unterminated quote. The caller then keeps the full rule.
+    """
+    words: list[str] = []
+    literals: list[str] = []
+    pattern: list[str] = []
+    literal: list[str] = []
+    state = {"in_word": False, "here_string": False, "has_glob": False}
+    pending: list = []
+
+    def add(char: str, quoted: bool) -> None:
+        state["in_word"] = True
+        literal.append(char)
+        if quoted:
+            pattern.append(_GLOB_ESCAPE.get(char, char))
+        else:
+            pattern.append(char)
+            state["has_glob"] = state["has_glob"] or char in "*?["
+
+    def flush() -> None:
+        if state["in_word"]:
+            literals.append("".join(literal))
+            if state["here_string"]:
+                state["here_string"] = False
+            elif state["has_glob"]:
+                words.append("".join(pattern))
+        pattern.clear()
+        literal.clear()
+        state.update(in_word=False, has_glob=False)
+
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            if command[i + 1:i + 2] == "\n":
+                i += 2
+                continue
+            add(command[i + 1] if i + 1 < n else c, True)
+            i += 2
+        elif c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            state["in_word"] = True
+            for char in command[i + 1:end]:
+                add(char, True)
+            i = end + 1
+        elif c == '"':
+            j = i + 1
+            chars = []
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and j + 1 < n and command[j + 1] in '$`"\\\n':
+                    chars.append(command[j + 1])
+                    j += 2
+                    continue
+                chars.append(command[j])
+                j += 1
+            if j >= n or "$(" in command[i:j] or "`" in command[i:j]:
+                return None
+            state["in_word"] = True
+            for char in chars:
+                add(char, True)
+            i = j + 1
+        elif c in "$`":
+            return None
+        elif c == "#" and not state["in_word"]:
+            end = command.find("\n", i)
+            i = n if end < 0 else end
+        elif c == "\n":
+            flush()
+            i += 1
+            if pending:
+                skipped = _skip_heredocs(command, i, pending)
+                if skipped is None:
+                    return None
+                i = skipped
+                pending.clear()
+        elif command.startswith("<<<", i):
+            flush()
+            state["here_string"] = True
+            i += 3
+        elif command.startswith("<<", i):
+            flush()
+            i += 2
+            strip_tabs = command[i:i + 1] == "-"
+            delimiter, quoted, i = _heredoc_delimiter(command, i + strip_tabs)
+            if not delimiter:
+                return None
+            pending.append((delimiter, strip_tabs, quoted))
+        elif c in _WORD_BREAK:
+            flush()
+            i += 1
+        else:
+            add(c, False)
+            i += 1
+    flush()
+    if any(Path(word).name in _REPARSERS for word in literals):
+        return None
+    return words
+
+
+def bash_globs(command: str, plain: str, pieces: list[str]) -> tuple[list[str], list[str]]:
+    """Texts the glob rule checks: (for guard-file names, for the `.brief` directory rule).
+
+    Without a readable command (shell_glob_words returns None) both lists are the T-1062 inputs, so the
+    rule is unchanged there. Otherwise only real shell glob words count (T-1074).
+    """
+    words = shell_glob_words(command)
+    if words is None:
+        return [plain] + pieces, pieces
+    return words, words
 
 
 def path_fields(tool: str, tool_input: dict) -> list[str]:
@@ -157,8 +342,10 @@ def pre(data: dict) -> None:
     command = str(tool_input.get("command") or "") if tool == "Bash" else ""
     plain = unquote(command)
     pieces = bash_tokens(command) if tool == "Bash" else path_fields(tool, tool_input)
+    # Glob matches count only on these texts. For tool path fields they are the fields themselves.
+    globs, dir_globs = bash_globs(command, plain, pieces) if tool == "Bash" else (pieces, pieces)
 
-    protected_rules(tool, plain, pieces)
+    protected_rules(tool, plain, pieces, globs)
     if tool == "Bash":
         helper_rules(plain)
 
@@ -173,21 +360,29 @@ def pre(data: dict) -> None:
         comment_rule(lib, data)
         return
     # A Bash word without "/" is text, not a path (commit messages, echo), so only path-like words count.
-    paths = [p for p in pieces if names(p, BRIEF_DIR) and (tool != "Bash" or "/" in p)]
-    for piece in dict.fromkeys(paths):
+    # Literal names count in every token; glob forms only in dir_globs (shell glob words, T-1074).
+    candidates = {p: False for p in pieces if names(p, BRIEF_DIR, False)}
+    for g in dir_globs:
+        if g not in candidates and names(g, BRIEF_DIR):
+            candidates[g] = True
+    for piece, glob in candidates.items():
+        if tool == "Bash" and "/" not in piece:
+            continue
         parts = Path(resolve(piece, cwd)).parts
-        index = next(i for i, c in enumerate(parts) if component_is(c, BRIEF_DIR))
+        index = next(i for i, c in enumerate(parts) if component_is(c, BRIEF_DIR, glob))
         directory_rule(lib, data, tool, Path(*parts[:index]))
 
 
-def protected_rules(tool: str, plain: str, pieces: list[str]) -> None:
+def protected_rules(tool: str, plain: str, pieces: list[str], globs: list[str]) -> None:
+    """Literal guard names count anywhere in the call; their glob forms only in GLOBS (T-1074)."""
     texts = [plain] + pieces if tool == "Bash" else pieces
-    for text in texts:
-        for name in PROTECTED:
-            if mentions(text, name):
-                block(f"The call names a guard file ({name}). Only the hooks and brief_fetch.py touch it.")
-        if tool not in ("Read", "Grep") and mentions(text, AUDIT_NAME) and not read_only_bash(tool, plain):
-            block(f"The call names the audit log ({AUDIT_NAME}). It is append-only; reading it is allowed.")
+    def named(name: str) -> bool:
+        return any(mentions(t, name, False) for t in texts) or any(names(g, name) for g in globs)
+    for name in PROTECTED:
+        if named(name):
+            block(f"The call names a guard file ({name}). Only the hooks and brief_fetch.py touch it.")
+    if tool not in ("Read", "Grep") and named(AUDIT_NAME) and not read_only_bash(tool, plain):
+        block(f"The call names the audit log ({AUDIT_NAME}). It is append-only; reading it is allowed.")
     if tool == "Bash":
         for token in pieces:
             for comp in components(token):

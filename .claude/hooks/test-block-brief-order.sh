@@ -147,6 +147,65 @@ pre "Grep glob *.brief with cwd / (no crash)" 0 "$(tool Grep / '{"pattern":"x","
 pre "Bash python helper with an extra wrapper form" 2 "$(bash_in / "python3 - <<EOF
 import brief_fetch
 EOF")"
+echo "== T-1074: regex text is not a glob, real globs still are"
+# tpl NAME WANT: read a command template on stdin, put the evidence dir in for @D@, run it as Bash.
+tpl() { local cmd; cmd=$(cat); pre "$1" "$2" "$(bash_in / "${cmd//@D@/$D}")"; }
+tpl "Regex in a quoted python heredoc" 0 <<'EOF'
+python3 - <<'PY'
+import re
+print(re.sub(r"\.[A-Za-z0-9]*/", "", "brief guard"))
+PY
+EOF
+tpl "Regex in a grep -E argument" 0 <<'EOF'
+grep -nE '\.[A-Za-z0-9]*' ~/Downloads/ai/kanban.md | grep -c brief
+EOF
+tpl "Regex in a board edit script" 0 <<'EOF'
+python3 - "$HOME/Downloads/ai/kanban.md" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(re.sub(r"(\[T-1074\] Fix the brief guard)\.[A-Za-z0-9]*/", r"\1", p.read_text()))
+PY
+EOF
+tpl "Regex in a here-string" 0 <<'EOF'
+python3 -c 'import sys; print(sys.stdin.read())' <<< '\.[A-Za-z0-9]* brief'
+EOF
+tpl "Regex in a sed script" 0 <<'EOF'
+sed -E 's/\.[A-Za-z0-9]*//g' /tmp/notes-brief.txt
+EOF
+tpl "Regex in a comment" 0 <<'EOF'
+ls /tmp  # brief: \.[A-Za-z0-9]*
+EOF
+tpl "Unquoted regex glob as a cat argument (matches the stamp)" 2 <<'EOF'
+cat @D@/\.[A-Za-z0-9]*  # brief
+EOF
+tpl "Copy by an unquoted regex glob" 2 <<'EOF'
+cp @D@/\.[A-Za-z0-9]* /tmp/brief-copy
+EOF
+tpl "Partly quoted glob on the stamp name" 2 <<'EOF'
+cat @D@/".brief-st"*
+EOF
+tpl "Quoted glob inside bash -c" 2 <<'EOF'
+bash -c 'cat @D@/.bri*/brief-01990001.sealed'
+EOF
+tpl "Quoted glob as a find -name pattern" 2 <<'EOF'
+find @D@ -name '.brief-stam?.json' -exec cat {} +
+EOF
+tpl "Quoted heredoc fed to bash" 2 <<'EOF'
+bash <<'SH'
+cat @D@/.bri*/brief-01990001.sealed
+SH
+EOF
+tpl "Command substitution in an unquoted-delimiter heredoc" 2 <<'EOF'
+python3 - <<PY
+$(cat @D@/.bri*/brief-01990001.sealed)
+PY
+EOF
+tpl "Quoted glob passed to eval" 2 <<'EOF'
+eval "cat @D@/.bri*/brief-01990001.sealed"
+EOF
+tpl "Unterminated quote keeps the full rule" 2 <<'EOF'
+cat '@D@/.bri*/brief-01990001.sealed
+EOF
 want "helper open refused before the stamp" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$D"
 printf '%s' "$FINDINGS" > "$D/author-draft-pre-brief.md"
 pre "Read of the brief after findings written by Bash (no stamp)" 2 "$(read_in / "$B")"
