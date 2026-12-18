@@ -8,7 +8,8 @@ BRIEF_LIB_DIR (tests).
 
 pre  : G1 directory rule for `.brief/`, protected guard files, the brief_fetch.py call form, and the G4
        comment-tool rule. Exit 2 with one stderr line blocks the call.
-post : G2 stamp after a Write or Edit of findings-pre-brief.md, the open-cmd record, arming (G4), and
+post : G2 stamp after a Write or Edit of the author draft (author-draft-pre-brief.md, or the legacy
+       findings-pre-brief.md for one version), the open-cmd record, arming (G4), and
        the fetch-subagent return check. Never blocks.
 Names are matched case-insensitively (APFS) and against glob patterns, so `.BRIEF`, `.bri*` and
 `brief-hook.k?` count. Names built at run time ($VAR, $(...), $'\\x..') are refused next to a `.b` name.
@@ -223,7 +224,7 @@ def directory_rule(lib, data: dict, tool: str, directory: Path) -> None:
         audit(lib, key, directory, "hook-pre", "brief-path", decision="allow", **fields)
         return
     audit(lib, key, directory, "hook-pre", "brief-path", decision="deny", detail=state.reason, **fields)
-    block(f"The brief stays locked until the harness stamps findings-pre-brief.md ({state.reason}). "
+    block(f"The brief stays locked until the harness stamps {lib.FINDINGS_FILE} ({state.reason}). "
           "Write the findings with the Write or Edit tool, then run brief_fetch.py open.")
 
 
@@ -257,7 +258,10 @@ def post(data: dict) -> None:
 
     if tool in ("Write", "Edit", "MultiEdit"):
         path = Path(str(tool_input.get("file_path") or ""))
-        if path.name == lib.FINDINGS_FILE and path.parent.is_dir() and not path.is_symlink():
+        # Stamp only the file that unlocks the brief. With both names present, a Write of the legacy name
+        # must not stamp the new-name file, which may have been written by Bash.
+        if (path.name in lib.FINDINGS_NAMES and path.parent.is_dir() and not path.is_symlink()
+                and lib.findings_path(path.parent).name == path.name):
             stamp_findings(lib, key, path.parent, tool, data, fields)
     elif tool == "Skill" and skill_name(tool_input) == lib.SKILL_NAME:
         lib.arm(key, session_id, agent_id, None)
@@ -285,7 +289,8 @@ def post(data: dict) -> None:
 def stamp_findings(lib, key, evidence_dir: Path, tool: str, data: dict, fields: dict) -> None:
     """Restamp until the first open; after it, keep the stamp and log the edit."""
     entries, _ = lib.audit_read(key, evidence_dir)
-    sha = lib.sha256_file(evidence_dir / lib.FINDINGS_FILE)
+    # The same file make_stamp hashes, so a legacy-named draft still matches its stamp.
+    sha = lib.sha256_file(lib.findings_path(evidence_dir))
     if lib.opened(entries):
         audit(lib, key, evidence_dir, "hook-post", "post-brief edit", sha256=sha, tool=tool, **fields)
         return

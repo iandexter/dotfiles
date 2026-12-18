@@ -2,7 +2,7 @@
 # PostToolUse hook for the Poirot brief guard (T-1062). Matcher: Write|Edit|MultiEdit|Skill|Bash|Agent|Task.
 #
 # Runs in the harness after a tool call succeeds. Writes the unlock stamp (HMAC) when a Write or
-# Edit of findings-pre-brief.md succeeds, logs brief_fetch.py open calls, arms a Poirot author
+# Edit of author-draft-pre-brief.md (or the legacy findings-pre-brief.md, T-1070) succeeds, logs brief_fetch.py open calls, arms a Poirot author
 # (Skill investigate-support or brief_fetch.py targets), and checks what the poirot-brief-fetch
 # subagent returned. Never blocks: the tool already ran. The rules live in brief-guard.py.
 # Personal: the share manifest omits it.
@@ -11,7 +11,7 @@ set -uo pipefail
 
 input=$(cat)
 case "$input" in
-  *findings-pre-brief*|*investigate-support*|*brief_fetch*|*poirot-brief-fetch*) ;;
+  *author-draft-pre-brief*|*findings-pre-brief*|*investigate-support*|*brief_fetch*|*poirot-brief-fetch*) ;;
   *) exit 0 ;;
 esac
 

@@ -54,9 +54,10 @@ tool() {  # tool NAME CWD INPUT_JSON [AGENT_ID] [AGENT_TYPE]
 }
 read_in() { tool Read "$1" "$(jq -cn --arg p "$2" '{file_path:$p}')"; }
 bash_in() { tool Bash "$1" "$(jq -cn --arg m "$2" '{command:$m}')" "${3:-}" "${4:-}"; }
-write_post() {  # write_post DIR TEXT USE_ID: the Write succeeds, then the PostToolUse hook runs
-  printf '%s' "$2" > "$1/findings-pre-brief.md"
-  post "$(jq -cn --arg s "$SID" --arg u "$3" --arg p "$1/findings-pre-brief.md" --arg x "$2" \
+write_post() {  # write_post DIR TEXT USE_ID [NAME]: the Write succeeds, then the PostToolUse hook runs
+  local name="${4:-author-draft-pre-brief.md}"
+  printf '%s' "$2" > "$1/$name"
+  post "$(jq -cn --arg s "$SID" --arg u "$3" --arg p "$1/$name" --arg x "$2" \
     '{session_id:$s, tool_use_id:$u, tool_name:"Write", cwd:"/", tool_input:{file_path:$p, content:$x}, tool_response:{filePath:$p, type:"create"}}')"
 }
 open_post() {  # open_post DIR: the helper's open runs, then the PostToolUse hook sees the Bash call
@@ -123,7 +124,7 @@ pre "Bash append to the audit log" 2 "$(bash_in / "echo x >> $D/.brief-audit.jso
 pre "Write of the audit log" 2 "$(tool Write / "$(jq -cn --arg p "$D/.brief-audit.jsonl" '{file_path:$p, content:"x"}')")"
 pre "Read of the audit log is allowed" 0 "$(read_in / "$D/.brief-audit.jsonl")"
 pre "Bash names the arm records" 2 "$(bash_in / "ls ~/.claude/state/brief-armed")"
-pre "Read findings-pre-brief.md" 0 "$(read_in / "$D/findings-pre-brief.md")"
+pre "Read author-draft-pre-brief.md" 0 "$(read_in / "$D/author-draft-pre-brief.md")"
 pre "Read comments-<case>.md" 0 "$(read_in / "$D/comments-$CASE.md")"
 pre "Read a .briefing.md file (not the directory)" 0 "$(read_in / "$D/.briefing.md")"
 pre "Bash word brief in plain text" 0 "$(bash_in / "echo 'brief summary' > $root/note.txt")"
@@ -147,7 +148,7 @@ pre "Bash python helper with an extra wrapper form" 2 "$(bash_in / "python3 - <<
 import brief_fetch
 EOF")"
 want "helper open refused before the stamp" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$D"
-printf '%s' "$FINDINGS" > "$D/findings-pre-brief.md"
+printf '%s' "$FINDINGS" > "$D/author-draft-pre-brief.md"
 pre "Read of the brief after findings written by Bash (no stamp)" 2 "$(read_in / "$B")"
 want "helper open refused after findings written by Bash" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$D"
 
@@ -188,7 +189,7 @@ pre "Read of the brief with an edited stamp" 2 "$(read_in / "$F/.brief/brief-$CA
 check_case "forged stamp (edited field, old HMAC)" FAIL "$F"
 
 K=$(new_case own-key)
-printf '%s' "$FINDINGS" > "$K/findings-pre-brief.md"
+printf '%s' "$FINDINGS" > "$K/author-draft-pre-brief.md"
 mkdir -p "$root/fake-state"
 BRIEF_GUARD_STATE_DIR="$root/fake-state" BRIEF_LIB_DIR="$BRIEF_LIB_DIR" /usr/bin/python3 -I - "$K" <<'EOF'
 import os, sys
@@ -203,7 +204,7 @@ check_case "stamp forged with another key" FAIL "$K"
 E=$(new_case bash-edit)
 write_post "$E" "$FINDINGS" toolu_write_3
 open_post "$E" >/dev/null
-printf -- '- line added by Bash after the open\n' >> "$E/findings-pre-brief.md"
+printf -- '- line added by Bash after the open\n' >> "$E/author-draft-pre-brief.md"
 check_case "findings edited outside Write/Edit after the open" FAIL "$E"
 
 P=$(new_case post-edit)
@@ -253,10 +254,21 @@ want "helper open refused on a stub findings file" 1 /usr/bin/python3 -I "$HELPE
 pre "Read of the brief with a stub findings file" 2 "$(read_in / "$Z/.brief/brief-$CASE.sealed")"
 
 X=$(new_case stamp-copy)
-printf '%s' "$FINDINGS" > "$X/findings-pre-brief.md"
+printf '%s' "$FINDINGS" > "$X/author-draft-pre-brief.md"
 cp "$D/.brief-stamp.json" "$X/.brief-stamp.json"
-printf '%s' "$FINDINGS" > "$X/findings-pre-brief.md"
+printf '%s' "$FINDINGS" > "$X/author-draft-pre-brief.md"
 want "helper open refused with a stamp copied from another evidence dir" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$X"
+
+L=$(new_case legacy-name)
+write_post "$L" "$FINDINGS" toolu_write_13 findings-pre-brief.md
+text=$(open_post "$L")
+[[ "$text" == *"zulu yankee"* ]] && ok "legacy findings-pre-brief.md unlocks the brief (read for one version)" || bad "legacy name did not unlock"
+check_case "legacy findings name, stamped and clean" PASS "$L"
+
+M2=$(new_case both-names)
+printf '%s' "$FINDINGS" > "$M2/author-draft-pre-brief.md"
+write_post "$M2" "$FINDINGS" toolu_write_14 findings-pre-brief.md
+want "legacy Write does not stamp the new-name file (both present): open refused" 1 /usr/bin/python3 -I "$HELPER" open --case "$CASE" --evidence-dir "$M2"
 
 T=$(new_case audit-tail)
 write_post "$T" "$FINDINGS" toolu_write_11
