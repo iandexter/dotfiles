@@ -239,13 +239,15 @@ echo "== T-1076: Genie record sealed beside the brief, memory write check"
 GH="$BRIEF_LIB_DIR/genie_record.py"
 REC="$root/records"
 mkdir -p "$REC" "$root/gtmp"
-# genie_raw FILE VARIANT: a synthetic raw Genie record; VARIANT proposal adds a memory save proposal.
+# genie_raw FILE VARIANT: a synthetic raw Genie record; VARIANT proposal adds a memory save proposal, read a memory_view call.
 genie_raw() {
   /usr/bin/python3 -I - "$1" "$2" <<'EOF'
 import json, sys
 text = "Synthetic Genie answer: kiwi kakapo tuatara checker fails closed."
 if sys.argv[2] == "proposal":
     text += "\n\n**Memory**\n- One save *proposal*, below. Nothing is saved unless you confirm."
+if sys.argv[2] == "read":
+    text += "\n\nTool calls: memory_view(path=reference/kiwi)."
 final = json.dumps({"content": [{"type": "text", "text": text}], "structuredContent": {"final_answer": text}})
 open(sys.argv[1], "w").write("\n".join([
     "## Call 1", "", "### ask | 2026-12-18T09:32:49.648Z", "", "Investigate BL-00001.", "Do not use prior chats.", "",
@@ -299,13 +301,20 @@ write_post "$G" "${FINDINGS}- Added after reading Genie, own words.\n" toolu_wri
 want "a draft edit after the genie open is logged as a post-brief edit" 0 grep -q 'post-brief edit' "$G/.brief-audit.jsonl"
 G2=$(new_case genie-memory)
 genie_raw "$root/gtmp/T-9002.md" proposal
-want "genie seal with a memory save proposal exits 3 (fail closed)" 3 gseal "$G2" T-9002
-want "genie check FAIL on the memory write-class finding" 1 /usr/bin/python3 -I "$GH" check --task T-9002 --evidence-dir "$G2"
-want "the stub records the memory write check FAIL" 0 grep -q '^memory write check: FAIL' "$REC/T-9002-genie.md"
+# T-1090: a memory write is a logged finding, not a FAIL; a memory read fails and blocks the open.
+want "genie seal with a memory save proposal exits 0 (write is a finding)" 0 gseal "$G2" T-9002
+want "genie check PASS with the memory write finding" 0 /usr/bin/python3 -I "$GH" check --task T-9002 --evidence-dir "$G2"
+want "the stub records the memory write finding" 0 grep -q '^memory check: pass .*write finding: 2 line(s) stripped' "$REC/T-9002-genie.md"
 write_post "$G2" "$FINDINGS" toolu_write_g3
 gtext=$(/usr/bin/python3 -I "$GH" open --task T-9002 --evidence-dir "$G2" 2>/dev/null)
 [[ "$gtext" == *"kakapo"* && "$gtext" != *"save *proposal*"* && "$gtext" != *"Nothing is saved"* ]] \
   && ok "opened record keeps the answer, the save proposal is stripped" || bad "save proposal not stripped"
+G4=$(new_case genie-memory-read)
+genie_raw "$root/gtmp/T-9004.md" read
+want "genie seal with a memory_view read exits 3" 3 gseal "$G4" T-9004
+write_post "$G4" "$FINDINGS" toolu_write_g4
+want "genie open refused after the stamp on a memory read" 1 /usr/bin/python3 -I "$GH" open --task T-9004 --evidence-dir "$G4"
+want "genie check FAIL on the memory read" 1 /usr/bin/python3 -I "$GH" check --task T-9004 --evidence-dir "$G4"
 genie_raw "$G2/raw-in-case.md" clean
 want "genie seal refuses a raw file inside the case directory" 1 /usr/bin/python3 -I "$GH" seal --task T-9003 --evidence-dir "$G2" --raw "$G2/raw-in-case.md" --record "$REC/T-9003-genie.md"
 command rm "$G2/raw-in-case.md"
